@@ -551,7 +551,7 @@ input[type=checkbox],input[type=radio]{
   </div>
 
   <div class="row">
-    <div class="col fixed-160"><label class="fl">Date of Birth (MM-DD-YY)</label><input type="date" id="dob" name="dob"/></div>
+    <div class="col fixed-160"><label class="fl">Date of Birth (YYYY-MM-DD)</label><input type="date" id="dob" name="dob"/></div>
     <div class="col fixed-80"><label class="fl">Age</label><input type="text" id="age" name="age" placeholder="—"/></div>
     <div class="col w2"><label class="fl">Occupation</label><input type="text" id="occupation" name="occupation" placeholder="Job title / employer"/></div>
     <div class="col w2"><label class="fl">How Did You Hear About Us?</label><input type="text" id="referral" name="referral" placeholder="Referral, Google, social media…"/></div>
@@ -614,6 +614,10 @@ input[type=checkbox],input[type=radio]{
     <div style="font-weight:600;font-size:12px;color:var(--rule);margin-bottom:12px;">Primary Insurance</div>
     <table class="med-table">
       <tr>
+        <td class="med-lbl">Insurance Company Name</td>
+        <td colspan="3"><input type="text" id="ins1_company" name="ins1_company" placeholder="e.g. Sun Life, Manulife, Green Shield…" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:3px;"/></td>
+      </tr>
+      <tr>
         <td class="med-lbl">Policy Holder - First Name</td>
         <td><input type="text" id="ins1_ph_fname" name="ins1_ph_fname" placeholder="First name" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:3px;"/></td>
         <td class="med-lbl">Last Name</td>
@@ -665,6 +669,10 @@ input[type=checkbox],input[type=radio]{
     <div style="font-weight:600;font-size:12px;color:var(--rule);margin-bottom:12px;">Secondary Insurance</div>
     <table class="med-table">
       <tr>
+        <td class="med-lbl">Insurance Company Name</td>
+        <td colspan="3"><input type="text" id="ins2_company" name="ins2_company" placeholder="e.g. Sun Life, Manulife, Green Shield…" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:3px;"/></td>
+      </tr>
+      <tr>
         <td class="med-lbl">Policy Holder - First Name</td>
         <td><input type="text" id="ins2_ph_fname" name="ins2_ph_fname" placeholder="First name" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:3px;"/></td>
         <td class="med-lbl">Last Name</td>
@@ -701,6 +709,20 @@ input[type=checkbox],input[type=radio]{
         </td>
       </tr>
     </table>
+  </div>
+
+  <!-- Authorization -->
+  <div style="background:#f0f7f8;border:1.5px solid var(--teal);border-radius:3px;padding:14px 18px;margin-bottom:24px;">
+    <div style="font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--teal);margin-bottom:10px;">Insurance Authorization</div>
+    <p style="font-size:12px;color:var(--ink);line-height:1.7;margin-bottom:12px;">
+      I hereby authorize my insurance company to pay directly to <strong>ErinGlenWellness · 17624999 Canada Inc</strong> the applicable benefits for massage therapy services rendered. I understand that I am financially responsible for any charges not covered by my insurance plan. I also authorize the release of any medical or health information necessary to process this claim.
+    </p>
+    <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer;">
+      <input type="checkbox" id="ins_authorization" name="ins_authorization" style="width:16px;height:16px;margin-top:2px;flex-shrink:0;cursor:pointer;accent-color:var(--teal);"/>
+      <span style="font-size:12px;font-weight:600;color:var(--rule);line-height:1.5;">
+        I have read and agree to the above authorization. I confirm that the insurance information provided is accurate and complete.
+      </span>
+    </label>
   </div>
 
   <!-- ═══ MEDICAL HISTORY ═══ -->
@@ -1494,6 +1516,7 @@ function buildSummary(d){
   // Primary Insurance
   lines.push('');
   lines.push('PRIMARY INSURANCE:');
+  add('Insurance Company', d.ins1_company);
   add('Policy Holder', [d.ins1_ph_fname, d.ins1_ph_lname].filter(Boolean).join(' '));
   add('Policy Number', d.ins1_policy_num);
   add('Certificate/ID', d.ins1_cert_id);
@@ -1505,6 +1528,7 @@ function buildSummary(d){
   if(d.hasSecondaryIns){
     lines.push('');
     lines.push('SECONDARY INSURANCE:');
+    add('Insurance Company', d.ins2_company);
     add('Policy Holder', [d.ins2_ph_fname, d.ins2_ph_lname].filter(Boolean).join(' '));
     add('Policy Number', d.ins2_policy_num);
     add('Certificate/ID', d.ins2_cert_id);

@@ -469,7 +469,7 @@ body{
           <input type="text" id="invoiceNum" class="finput" placeholder="e.g. INV-001"/>
         </div>
         <div class="frow">
-          <span class="flabel">Date</span>
+          <span class="flabel">Service Date</span>
           <input type="date" id="invoiceDate" class="finput"/>
         </div>
         <div class="frow">
@@ -539,19 +539,11 @@ body{
       <!-- Payment info -->
       <div class="pay-col">
         <div class="meta-title" style="margin-bottom:10px;padding-bottom:6px;border-bottom:1px solid var(--light);">Payment Information</div>
-        <div class="frow">
-          <span class="flabel">Payment Method</span>
-          <select id="payMethod" class="t-select finput" style="font-size:12.5px;padding:2px 18px 2px 4px;width:auto;flex:1;">
-            <option value="">— Select —</option>
-            <option>Cash</option>
-            <option>E-Transfer</option>
-            <option>Credit Card</option>
-            <option>Debit Card</option>
-            <option>Insurance Direct Billing</option>
-            <option>Cheque</option>
-          </select>
+        <div id="paymentMethodsList"></div>
+        <div class="frow" style="padding-top:8px;">
+          <button type="button" class="tbtn tbtn-clear" onclick="addPaymentMethodRow()">+ Add Payment Method</button>
         </div>
-        <div class="frow">
+        <div class="frow" style="margin-top:12px;">
           <span class="flabel">Insurance Plan</span>
           <input type="text" id="insurancePlan" class="finput" placeholder="e.g. Sun Life, Blue Cross"/>
         </div>
@@ -563,6 +555,7 @@ body{
           <span class="flabel">Referring MD</span>
           <input type="text" id="referringMD" class="finput" placeholder="Doctor name (if applicable)"/>
         </div>
+        <input type="hidden" id="amountPaid" value="0.00" />
       </div>
 
       <div class="pay-divider"></div>
@@ -584,11 +577,7 @@ body{
           </tr>
           <tr>
             <td>Amount Paid</td>
-            <td>
-              $<input type="number" id="amountPaid" class="amt-paid-input"
-                      placeholder="0.00" min="0" step="0.01"
-                      oninput="recalc()"/>
-            </td>
+            <td>$<span id="amountPaidVal">0.00</span></td>
           </tr>
           <tr class="total-row">
             <td>Balance Due</td>
@@ -676,16 +665,21 @@ const GAS_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRQmNS7PYbLw2z2os
    RATE CARD
 ════════════════════ */
 const RATE_CARD = [
-  { label:'— Select service —',       type:'',               mins:'',  price:0 },
-  { label:'Swedish / Deep Tissue – 30 min', type:'Swedish & Deep Tissue', mins:'30', price:70  },
-  { label:'Swedish / Deep Tissue – 45 min', type:'Swedish & Deep Tissue', mins:'45', price:90  },
-  { label:'Swedish / Deep Tissue – 60 min', type:'Swedish & Deep Tissue', mins:'60', price:108 },
-  { label:'Swedish / Deep Tissue – 90 min', type:'Swedish & Deep Tissue', mins:'90', price:150 },
-  { label:'Hot Stone Therapy – 60 min',     type:'Hot Stone Therapy',     mins:'60', price:138 },
-  { label:'Hot Stone Therapy – 90 min',     type:'Hot Stone Therapy',     mins:'90', price:195 },
-  { label:'Cupping Therapy – 60 min',       type:'Cupping Therapy',       mins:'60', price:128 },
-  { label:'Cupping Therapy – 90 min',       type:'Cupping Therapy',       mins:'90', price:180 },
-  { label:'Custom / Other',                 type:'Custom',                mins:'',   price:0,  custom:true },
+  { label:'— Select service —',                type:'',                      mins:'',   price:0 },
+  { label:'Lymphatic Drainage – 20 min',        type:'Lymphatic Drainage Massage', mins:'20', price:50  },
+  { label:'Lymphatic Drainage – 45 min',        type:'Lymphatic Drainage Massage', mins:'45', price:120 },
+  { label:'Lymphatic Drainage – 60 min',        type:'Lymphatic Drainage Massage', mins:'60', price:150 },
+  { label:'Lymphatic Drainage – 90 min',        type:'Lymphatic Drainage Massage', mins:'90', price:200 },
+  { label:'Swedish / Deep Tissue – 20 min',     type:'Swedish & Deep Tissue', mins:'20', price:50  },
+  { label:'Swedish / Deep Tissue – 30 min',     type:'Swedish & Deep Tissue', mins:'30', price:70  },
+  { label:'Swedish / Deep Tissue – 45 min',     type:'Swedish & Deep Tissue', mins:'45', price:90  },
+  { label:'Swedish / Deep Tissue – 60 min',     type:'Swedish & Deep Tissue', mins:'60', price:108 },
+  { label:'Swedish / Deep Tissue – 90 min',     type:'Swedish & Deep Tissue', mins:'90', price:150 },
+  { label:'Hot Stone Therapy – 60 min',         type:'Hot Stone Therapy',     mins:'60', price:138 },
+  { label:'Hot Stone Therapy – 90 min',         type:'Hot Stone Therapy',     mins:'90', price:195 },
+  { label:'Cupping Therapy – 60 min',           type:'Cupping Therapy',       mins:'60', price:128 },
+  { label:'Cupping Therapy – 90 min',           type:'Cupping Therapy',       mins:'90', price:180 },
+  { label:'Custom / Other',                     type:'Custom',                mins:'',   price:0,  custom:true },
 ];
 
 /* ════════════════════
@@ -739,7 +733,7 @@ function addTreatmentRow(svcIdx=0, customSvc='', customMins='', customPrice=''){
       <input type="number" class="t-input right" id="price-${id}"
              placeholder="0.00" min="0" step="0.01"
              value="${(r && !r.custom && svcIdx!==0) ? r.price : (customPrice||'')}"
-             ${(!isCustom && svcIdx!==0) ? 'readonly':''} oninput="updateRowAmt(${id})"/>
+             oninput="updateRowAmt(${id})"/>
     </td>
     <td class="col-amt">
       <input type="text" class="t-input right" id="amt-${id}"
@@ -772,7 +766,7 @@ function onSvcChange(id){
     customEl.style.display='block';
   } else {
     durEl.value=r.mins; durEl.setAttribute('readonly','');
-    priceEl.value=r.price; priceEl.setAttribute('readonly','');
+    priceEl.value=r.price; priceEl.removeAttribute('readonly');
     customEl.style.display='none';
   }
   updateRowAmt(id);
@@ -789,6 +783,52 @@ function deleteRow(id){
   if(tr){ tr.remove(); recalc(); }
 }
 
+let paymentRowCount = 0;
+function buildPaymentOptions(){
+  return [
+    'Cash',
+    'E-Transfer',
+    'Credit Card',
+    'Debit Card',
+    'Insurance Direct Billing',
+    'Cheque'
+  ].map(opt => `<option value="${opt}">${opt}</option>`).join('');
+}
+
+function addPaymentMethodRow(method='', amount=''){
+  paymentRowCount++;
+  const id = paymentRowCount;
+  const row = document.createElement('div');
+  row.id = 'payment-row-'+id;
+  row.className = 'frow';
+  row.innerHTML = `
+    <span class="flabel">Method</span>
+    <select id="payMethod-${id}" class="t-select finput" style="font-size:12.5px;padding:2px 18px 2px 4px;width:auto;flex:1;">
+      <option value="">— Select —</option>
+      ${buildPaymentOptions()}
+    </select>
+    <span class="flabel">Amount</span>
+    <input type="number" id="payAmount-${id}" class="finput" placeholder="0.00" min="0" step="0.01" style="width:120px;text-align:right;" value="${amount}" oninput="recalc()"/>
+    <button type="button" class="tbtn tbtn-clear" style="padding:8px 12px;" onclick="deletePaymentMethodRow(${id})">✕</button>
+  `;
+  document.getElementById('paymentMethodsList').appendChild(row);
+  document.getElementById('payMethod-'+id).value = method;
+  recalc();
+}
+
+function deletePaymentMethodRow(id){
+  const row = document.getElementById('payment-row-'+id);
+  if(row){ row.remove(); recalc(); }
+}
+
+function getAmountPaid(){
+  let totalPaid = 0;
+  document.querySelectorAll('[id^="payAmount-"]').forEach(el => {
+    totalPaid += parseFloat(el.value) || 0;
+  });
+  return totalPaid;
+}
+
 /* ════════════════════
    CALCULATIONS
 ════════════════════ */
@@ -801,13 +841,14 @@ function recalc(){
   });
   const subtotal = total / 1.13;
   const hst      = total - subtotal;          // = total × (13/113)
-  const paid     = parseFloat(document.getElementById('amountPaid').value) || 0;
+  const paid     = getAmountPaid();
   const balance  = total - paid;
 
-  document.getElementById('totalVal').textContent    = total.toFixed(2);
-  document.getElementById('subtotalVal').textContent = subtotal.toFixed(2);
-  document.getElementById('hstVal').textContent      = hst.toFixed(2);
-  document.getElementById('balanceDue').textContent  = balance.toFixed(2);
+  document.getElementById('totalVal').textContent      = total.toFixed(2);
+  document.getElementById('subtotalVal').textContent   = subtotal.toFixed(2);
+  document.getElementById('hstVal').textContent        = hst.toFixed(2);
+  document.getElementById('amountPaidVal').textContent = paid.toFixed(2);
+  document.getElementById('balanceDue').textContent    = balance.toFixed(2);
 }
 
 /* ════════════════════
@@ -872,8 +913,9 @@ window.addEventListener('load',()=>{
   document.getElementById('signDate').value=today;
   // Auto invoice number: INV-YYYYMMDD-001
   document.getElementById('invoiceNum').value=`INV-${today.replace(/-/g,'')}-001`;
-  // Start with one empty treatment row
+  // Start with one empty treatment row and one payment row
   addTreatmentRow();
+  addPaymentMethodRow();
 });
 
 /* ════════════════════
@@ -930,9 +972,11 @@ function buildSummary(){
   lines.push('Total (incl. HST): $'+document.getElementById('totalVal').textContent);
   lines.push('Subtotal (before HST): $'+document.getElementById('subtotalVal').textContent);
   lines.push('HST included (13/113): $'+document.getElementById('hstVal').textContent);
-  lines.push('Amount Paid: $'+(document.getElementById('amountPaid').value||'0.00'));
+  lines.push('Amount Paid: $'+document.getElementById('amountPaidVal').textContent);
   lines.push('Balance Due: $'+document.getElementById('balanceDue').textContent);
-  lines.push('Payment Method: '+document.getElementById('payMethod').value);
+  document.querySelectorAll('[id^="payMethod-"]').forEach(el=>{
+    if(el.value) lines.push('Payment Method: '+el.value);
+  });
   lines.push('Insurance Plan: '+document.getElementById('insurancePlan').value);
   return lines.join('\n');
 }
@@ -1054,9 +1098,9 @@ async function submitForm(){
       total         : document.getElementById('totalVal').textContent,
       subtotal      : document.getElementById('subtotalVal').textContent,
       hst           : document.getElementById('hstVal').textContent,
-      amountPaid    : document.getElementById('amountPaid').value||'0.00',
+      amountPaid    : document.getElementById('amountPaidVal').textContent,
       balanceDue    : document.getElementById('balanceDue').textContent,
-      payMethod     : document.getElementById('payMethod').value,
+      paymentMethods: Array.from(document.querySelectorAll('[id^="payMethod-"]')).map(el=>({method:el.value, amount:document.getElementById('payAmount-'+el.id.split('-')[1]).value||'0.00'})).filter(item=>item.method),
       summary       : buildSummary(),
       fileName      : buildFileName(),
       pdfBase64     : b64,
@@ -1100,8 +1144,9 @@ function clearAll(){
   ['patientName','patientAddr','patientCity','patientPhone',
    'rmtName','rmtReg','invoiceTime','insurancePlan','policyNum','referringMD']
     .forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
-  document.getElementById('payMethod').selectedIndex=0;
-  document.getElementById('amountPaid').value='';
+  document.getElementById('paymentMethodsList').innerHTML='';
+  paymentRowCount=0;
+  document.getElementById('amountPaidVal').textContent='0.00';
   const t=new Date(),pad=n=>String(n).padStart(2,'0');
   const today=`${t.getFullYear()}-${pad(t.getMonth()+1)}-${pad(t.getDate())}`;
   document.getElementById('invoiceDate').value=today;

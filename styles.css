@@ -365,6 +365,111 @@ body {
     font-size: 0.95rem;
 }
 
+/* ========== HOME VISIT SECTION ========== */
+.home-visit {
+    padding: 80px 0;
+    background: linear-gradient(135deg, #f9f7f5 0%, #f5f3f0 100%);
+}
+
+.home-visit-content {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+    gap: 40px;
+    margin-top: 50px;
+}
+
+.home-visit-service {
+    background: var(--white);
+    padding: 35px;
+    border-radius: 15px;
+    box-shadow: var(--shadow);
+    border-left: 5px solid var(--accent-color);
+}
+
+.home-visit-service h3 {
+    color: var(--primary-color);
+    font-size: 1.5rem;
+    margin-bottom: 25px;
+    font-weight: 600;
+}
+
+.home-visit-pricing {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 15px;
+}
+
+.visit-price-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 15px 20px;
+    background: linear-gradient(135deg, var(--light-bg), var(--white));
+    border-radius: 10px;
+    border: 2px solid var(--accent-color);
+    transition: all 0.3s ease;
+}
+
+.visit-price-card:hover {
+    background: linear-gradient(135deg, var(--accent-color), #e8b866);
+    color: var(--white);
+    transform: translateX(5px);
+}
+
+.visit-price-card.add-on {
+    background: linear-gradient(135deg, var(--primary-color), #3d7a52);
+    color: var(--white);
+    border-color: var(--primary-color);
+}
+
+.visit-price-card.add-on:hover {
+    background: linear-gradient(135deg, var(--primary-color), #2d4a2e);
+    transform: translateX(5px);
+}
+
+.visit-price-card .duration {
+    font-weight: 600;
+    font-size: 1.1rem;
+}
+
+.visit-price-card .price {
+    font-size: 1.3rem;
+    font-weight: 700;
+    color: var(--accent-color);
+}
+
+.visit-price-card:hover .price {
+    color: var(--white);
+}
+
+.visit-price-card.add-on .price {
+    color: var(--accent-color);
+}
+
+.home-visit-note {
+    grid-column: 1 / -1;
+    background: linear-gradient(135deg, var(--primary-color), #3d7a52);
+    color: var(--white);
+    padding: 30px;
+    border-radius: 15px;
+    text-align: center;
+    margin-top: 20px;
+}
+
+.home-visit-note p {
+    margin: 0;
+    font-size: 1.05rem;
+    line-height: 1.8;
+}
+
+.section-subtitle {
+    text-align: center;
+    color: var(--text-light);
+    font-size: 1.1rem;
+    margin-bottom: 40px;
+    font-weight: 500;
+}
+
 /* ========== ABOUT SECTION ========== */
 .about {
     padding: 80px 0;
@@ -1300,6 +1405,10 @@ iframe {
         grid-column: 1 / -1;
     }
 
+    .home-visit-content {
+        grid-template-columns: 1fr;
+    }
+
     .services-grid {
         grid-template-columns: 1fr;
     }
@@ -1427,6 +1536,18 @@ iframe {
 
     .price-card .price {
         font-size: 2rem;
+    }
+
+    .home-visit-content {
+        grid-template-columns: 1fr;
+    }
+
+    .home-visit-service {
+        padding: 20px;
+    }
+
+    .home-visit-note {
+        padding: 20px;
     }
 
     .availability-grid {
