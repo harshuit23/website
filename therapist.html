@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Therapist Portal | ErinGlen Wellness</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="portal.css">
+</head>
+<body>
+  <header class="portal-header">
+    <a href="index.html" class="portal-brand">ErinGlen Wellness</a>
+    <a href="index.html">Return to website</a>
+  </header>
+  <main class="portal-shell">
+    <h1>Therapist Portal</h1>
+    <p class="portal-warning">Development portal. Use fictional information only. Do not enter real clinical information.</p>
+    <p id="therapistStatus" class="portal-status" role="status" aria-live="polite"></p>
+    <section id="therapistLogin" class="portal-card">
+      <h2>Therapist sign in</h2>
+      <p>Therapist and administrator accounts are provisioned by the system administrator.</p>
+      <form id="therapistLoginForm" class="portal-form">
+        <label>Email <input name="email" type="email" required maxlength="254"></label>
+        <button type="submit">Email me a sign-in link</button>
+      </form>
+    </section>
+    <section id="therapistApp" hidden>
+      <div class="portal-card portal-heading">
+        <div><h2 id="therapistGreeting">Clinic workspace</h2><p>Authorized access only. Record access is audited.</p></div>
+        <button id="therapistLogout" class="secondary-button" type="button">Sign out</button>
+      </div>
+      <div class="therapist-workspace">
+        <nav class="therapist-sidebar" aria-label="Clinic workspace">
+          <button type="button" class="workspace-tab active" data-workspace-tab="schedule" aria-current="page">Schedule</button>
+          <button type="button" class="workspace-tab" data-workspace-tab="client-file">Client file</button>
+          <button type="button" class="workspace-tab" data-workspace-tab="treatment-note">Treatment note</button>
+          <button type="button" class="workspace-tab" data-workspace-tab="invoice">Invoice</button>
+        </nav>
+        <div class="workspace-content">
+          <section class="workspace-view" data-workspace-view="schedule">
+            <section class="portal-card">
+              <h2>Schedule and appointments</h2>
+              <p>Review appointment requests and upcoming or recently completed visits.</p>
+              <div class="portal-heading"><h3>Appointments</h3><button id="refreshDashboard" class="secondary-button" type="button">Refresh</button></div>
+              <div id="therapistAppointments"></div>
+            </section>
+            <section class="portal-card">
+              <h2>Google Calendar availability</h2>
+              <p>Connect an account, choose external calendars that block times, and a writable clinic calendar for generic appointment events.</p>
+              <div class="portal-actions">
+                <button id="calendarConnect" class="portal-button" type="button">Connect Google Calendar</button>
+                <button id="calendarSave" class="portal-button" type="button">Save calendar selection</button>
+              </div>
+              <div id="calendarChoices" class="calendar-list"></div>
+              <label>ErinGlen appointment calendar <select id="appointmentCalendar"></select></label>
+            </section>
+          </section>
+          <section class="workspace-view" data-workspace-view="client-file" hidden>
+            <section class="portal-card">
+              <h2>Client file</h2>
+              <p>Search a patient, review their contact details and records, and add memos, uploads, and communication entries.</p>
+              <form id="clientFileSearchForm" class="portal-form">
+                <label>Find a patient
+                  <input name="search" type="search" minlength="2" maxlength="100" required placeholder="Name, email, or phone">
+                </label>
+                <button type="submit">Search client files</button>
+              </form>
+              <div id="clientFileSearchResults" aria-live="polite"></div>
+            </section>
+            <section id="clientFilePanel" class="portal-card" hidden>
+              <div class="portal-heading">
+                <div><h2 id="clientFileHeading">Client file</h2><p id="clientFileSummary"></p></div>
+                <button id="downloadClientFile" class="secondary-button" type="button">Download client file (JSON)</button>
+              </div>
+              <nav class="client-file-tabs" aria-label="Client file sections">
+                <button type="button" class="client-file-tab active" data-client-tab="contact" aria-current="page">Contact</button>
+                <button type="button" class="client-file-tab" data-client-tab="forms">Forms</button>
+                <button type="button" class="client-file-tab" data-client-tab="appointments">Appointments</button>
+                <button type="button" class="client-file-tab" data-client-tab="memos">Memos</button>
+                <button type="button" class="client-file-tab" data-client-tab="uploads">Uploads</button>
+                <button type="button" class="client-file-tab" data-client-tab="communications">Communication log</button>
+              </nav>
+              <section class="client-file-view" data-client-view="contact">
+                <form id="clientContactForm" class="portal-form">
+                  <label>Name <input name="displayName" required minlength="2" maxlength="120"></label>
+                  <label>Email <input name="email" type="email" readonly></label>
+                  <label>Phone <input name="phone" required minlength="7" maxlength="30"></label>
+                  <button type="submit">Save contact details</button>
+                </form>
+              </section>
+              <section class="client-file-view" data-client-view="forms" hidden><div id="clientFileForms"></div></section>
+              <section class="client-file-view" data-client-view="appointments" hidden><div id="clientFileAppointments"></div></section>
+              <section class="client-file-view" data-client-view="memos" hidden>
+                <form id="clientMemoForm" class="portal-form">
+                  <label>Memo title <input name="title" required maxlength="160"></label>
+                  <label>Memo <textarea name="body" required maxlength="10000"></textarea></label>
+                  <button type="submit">Add memo</button>
+                </form>
+                <div id="clientFileMemos"></div>
+              </section>
+              <section class="client-file-view" data-client-view="uploads" hidden>
+                <p>Upload PDF, JPEG, PNG, TXT, CSV, or DOCX files up to 5 MB. Files are encrypted at rest and downloaded as attachments.</p>
+                <form id="clientUploadForm" class="portal-form">
+                  <label>Choose file <input name="file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.txt,.csv,.docx"></label>
+                  <button type="submit">Upload file</button>
+                </form>
+                <div id="clientFileUploads"></div>
+              </section>
+              <section class="client-file-view" data-client-view="communications" hidden>
+                <form id="clientCommunicationForm" class="portal-form">
+                  <label>Channel
+                    <select name="channel"><option value="email">Email</option><option value="phone">Phone</option><option value="text">Text</option><option value="in_person">In person</option><option value="other">Other</option></select>
+                  </label>
+                  <label>Direction
+                    <select name="direction"><option value="outbound">Outgoing</option><option value="inbound">Incoming</option></select>
+                  </label>
+                  <label>Outcome
+                    <select name="status"><option value="completed">Completed</option><option value="delivered">Delivered</option><option value="left_message">Left message</option><option value="no_answer">No answer</option><option value="failed">Failed</option></select>
+                  </label>
+                  <label>Date and time <input name="occurredAt" type="datetime-local" required></label>
+                  <label>Appointment (optional) <select name="appointmentId"><option value="">Not appointment-specific</option></select></label>
+                  <label>Summary <textarea name="summary" required maxlength="4000"></textarea></label>
+                  <button type="submit">Log communication</button>
+                </form>
+                <div id="clientFileCommunications"></div>
+              </section>
+            </section>
+          </section>
+          <section class="workspace-view" data-workspace-view="treatment-note" hidden>
+            <section class="portal-card">
+              <h2>Treatment notes</h2>
+              <p>Search for a patient and open a confirmed or completed appointment to create or edit a SOAP note.</p>
+              <form id="patientSearchForm" class="portal-form">
+                <label>Find a patient
+                  <input id="patientSearchInput" name="search" type="search" minlength="2" maxlength="100" required placeholder="Name, email, or phone">
+                </label>
+                <button type="submit">Search patients</button>
+              </form>
+              <div id="patientSearchResults" aria-live="polite"></div>
+              <div id="patientAppointments"></div>
+            </section>
+          </section>
+          <section class="workspace-view" data-workspace-view="invoice" hidden>
+            <section class="portal-card">
+              <div class="portal-heading"><h2>Invoices and payments</h2><button id="refreshInvoices" class="secondary-button" type="button">Refresh invoices</button></div>
+              <div id="invoiceList"></div>
+            </section>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="therapist.js?v=20261230-5"></script>
+</body>
+</html>

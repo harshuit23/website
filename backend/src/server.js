@@ -1,10 +1,13 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import postgres from '@fastify/postgres';
 import rateLimit from '@fastify/rate-limit';
+import { createGoogleCalendarClient, decryptSecret, encryptSecret } from './google-calendar.js';
+import { createClinicSecurity } from './clinic-security.js';
+import { registerClinicRoutes } from './clinic-routes.js';
 
 const TIME_ZONE = 'America/Toronto';
 const MIGRATIONS_DIRECTORY = new URL('../migrations/', import.meta.url);
@@ -34,6 +37,10 @@ export function loadConfig(env = process.env) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT must be an integer between 1 and 65535.');
   }
+  const smtpPort = Number(env.SMTP_PORT || 587);
+  if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535) {
+    throw new Error('SMTP_PORT must be an integer between 1 and 65535.');
+  }
 
   const staffApiToken = env.STAFF_API_TOKEN || '';
   const databaseMode = env.DATABASE_MODE || 'postgres';
@@ -43,6 +50,14 @@ export function loadConfig(env = process.env) {
   if (databaseMode === 'pglite' && env.NODE_ENV === 'production') {
     throw new Error('PGlite is for local development only; use PostgreSQL in production.');
   }
+  const host = env.HOST || '0.0.0.0';
+  const isLoopbackHost = ['127.0.0.1', 'localhost', '::1'].includes(host);
+  const localDevelopmentMode = databaseMode === 'pglite'
+    && env.NODE_ENV !== 'production'
+    && isLoopbackHost;
+  if (env.DEV_SEED_USERS === 'true' && !localDevelopmentMode) {
+    throw new Error('DEV_SEED_USERS is allowed only with PGlite bound to localhost in development.');
+  }
   if (staffApiToken && staffApiToken.length < 32) {
     throw new Error('STAFF_API_TOKEN must contain at least 32 characters.');
   }
@@ -50,27 +65,107 @@ export function loadConfig(env = process.env) {
     throw new Error('STAFF_API_TOKEN must be configured before enabling booking requests.');
   }
 
+  const googleClientId = env.GOOGLE_CLIENT_ID || '';
+  const googleClientSecret = env.GOOGLE_CLIENT_SECRET || '';
+  const googleRedirectUri = env.GOOGLE_REDIRECT_URI || '';
+  const googleConfigured = Boolean(googleClientId || googleClientSecret || googleRedirectUri);
+  if (googleConfigured && !(googleClientId && googleClientSecret && googleRedirectUri)) {
+    throw new Error('GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI must be configured together.');
+  }
+  let googleTokenEncryptionKey;
+  if (googleConfigured) {
+    try {
+      googleTokenEncryptionKey = Buffer.from(env.GOOGLE_TOKEN_ENCRYPTION_KEY || '', 'base64');
+    } catch {
+      throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+    }
+    if (googleTokenEncryptionKey.length !== 32) {
+      throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+    }
+    let redirect;
+    try {
+      redirect = new URL(googleRedirectUri);
+    } catch {
+      throw new Error('GOOGLE_REDIRECT_URI must be a valid HTTPS URL.');
+    }
+    if (redirect.protocol !== 'https:' && !(isLocalDevelopmentOrigin && redirect.hostname === 'localhost')) {
+      throw new Error('GOOGLE_REDIRECT_URI must use HTTPS except for localhost during development.');
+    }
+  }
+
+  const clinicalFeaturesEnabled = env.ENABLE_CLINICAL_FEATURES === 'true';
+  let clinicalDataEncryptionKey;
+  if (env.CLINICAL_DATA_ENCRYPTION_KEY) {
+    try {
+      clinicalDataEncryptionKey = Buffer.from(env.CLINICAL_DATA_ENCRYPTION_KEY, 'base64');
+    } catch {
+      throw new Error('CLINICAL_DATA_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+    }
+    if (clinicalDataEncryptionKey.length !== 32) {
+      throw new Error('CLINICAL_DATA_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+    }
+  }
+  if (clinicalFeaturesEnabled && !clinicalDataEncryptionKey) {
+    throw new Error('CLINICAL_DATA_ENCRYPTION_KEY must be configured before enabling clinical features.');
+  }
+  const smtpHost = env.SMTP_HOST || '';
+  const smtpFrom = env.SMTP_FROM || '';
+  if (Boolean(smtpHost) !== Boolean(smtpFrom)) {
+    throw new Error('SMTP_HOST and SMTP_FROM must be configured together.');
+  }
+  if (Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASSWORD)) {
+    throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together.');
+  }
+  if (!smtpHost && (env.SMTP_USER || env.SMTP_PASSWORD)) {
+    throw new Error('SMTP credentials require SMTP_HOST and SMTP_FROM.');
+  }
+
   return {
     frontendOrigin,
     databaseUrl: env.DATABASE_URL || 'postgres://eringlen:eringlen@localhost:5432/eringlen',
     databaseMode,
-    host: env.HOST || '0.0.0.0',
+    host,
     port,
     bookingEnabled: env.ENABLE_BOOKING_REQUESTS === 'true',
-    staffApiToken
+    staffApiToken,
+    googleClientId,
+    googleClientSecret,
+    googleRedirectUri,
+    googleTokenEncryptionKey,
+    googleAppointmentCalendarId: env.GOOGLE_CALENDAR_ID || '',
+    clinicalFeaturesEnabled,
+    clinicalDataEncryptionKey,
+    localDevelopmentMode,
+    seedDevelopmentUsers: env.DEV_SEED_USERS === 'true',
+    isProduction,
+    smtpHost,
+    smtpPort,
+    smtpSecure: env.SMTP_SECURE === 'true',
+    smtpUser: env.SMTP_USER || '',
+    smtpPassword: env.SMTP_PASSWORD || '',
+    smtpFrom
   };
 }
 
-export async function buildApp({ config = loadConfig(), database, logger = true } = {}) {
+export async function buildApp({
+  config = loadConfig(),
+  database,
+  googleCalendar = createGoogleCalendarClient(config),
+  clinicSecurity = createClinicSecurity(config),
+  logger = true
+} = {}) {
   const app = Fastify({
-    logger,
-    bodyLimit: 8192,
+    logger: logger ? {
+      redact: { paths: ['req.url', 'err.query', 'err.params', 'err.detail'], censor: '[Redacted]' }
+    } : false,
+    bodyLimit: 65536,
     ajv: { customOptions: { removeAdditional: false } }
   });
 
   await app.register(cors, {
     origin: config.frontendOrigin,
-    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
   });
   await app.register(rateLimit, { global: false });
@@ -82,11 +177,14 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
   } else {
     await app.register(postgres, { connectionString: config.databaseUrl });
   }
+  app.decorate('googleCalendar', googleCalendar);
+  app.decorate('clinicSecurity', clinicSecurity);
 
   app.addHook('onRequest', async (request, reply) => {
     if (!request.url.startsWith('/api/')) return;
 
     reply.header('Cache-Control', 'no-store');
+    if (request.url.startsWith('/api/v1/calendar/oauth/callback?')) return;
     if (request.headers.origin !== config.frontendOrigin) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
@@ -112,6 +210,8 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
     }
   }));
 
+  await registerClinicRoutes(app, config, clinicSecurity);
+
   app.get('/api/v1/services', async (_request, reply) => {
     try {
       const { rows } = await app.pg.query(
@@ -129,6 +229,180 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
   app.get('/api/v1/booking-status', async () => ({
     enabled: config.bookingEnabled
   }));
+
+  app.get('/api/v1/staff/calendar/connect', async (request, reply) => {
+    if (!(await authorizeStaff(request, config.staffApiToken, app.pg))) {
+      return reply.code(config.staffApiToken ? 401 : 503)
+        .send({ error: config.staffApiToken ? 'Staff authorization required' : 'Staff API is not configured' });
+    }
+    if (!app.googleCalendar.configured() || !config.googleTokenEncryptionKey) {
+      return reply.code(503).send({ error: 'Google Calendar integration is not configured' });
+    }
+
+    try {
+      const state = randomBytes(32).toString('base64url');
+      const stateHash = createHash('sha256').update(state).digest('hex');
+      await app.pg.query('DELETE FROM google_calendar_oauth_states WHERE expires_at <= now()');
+      await app.pg.query(
+        `INSERT INTO google_calendar_oauth_states (state_hash, expires_at, user_id)
+         VALUES ($1, now() + interval '10 minutes', $2)`,
+        [stateHash, request.clinicUser?.id || null]
+      );
+      return { authorizationUrl: app.googleCalendar.authorizationUrl(state) };
+    } catch (error) {
+      app.log.error({ err: error }, 'Could not begin Google Calendar authorization');
+      return reply.code(503).send({ error: 'Google Calendar authorization is temporarily unavailable' });
+    }
+  });
+
+  app.get('/api/v1/calendar/oauth/callback', {
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['state'],
+        properties: {
+          state: { type: 'string', minLength: 32, maxLength: 128 },
+          code: { type: 'string', minLength: 1, maxLength: 2048 },
+          error: { type: 'string', maxLength: 128 }
+        }
+      }
+    }
+  }, async (request, reply) => {
+    if (request.query.error || !request.query.code) {
+      return reply.code(400).send({ error: 'Google Calendar authorization was not completed' });
+    }
+    if (!app.googleCalendar.configured() || !config.googleTokenEncryptionKey) {
+      return reply.code(503).send({ error: 'Google Calendar integration is not configured' });
+    }
+
+    try {
+      const stateHash = createHash('sha256').update(request.query.state).digest('hex');
+      const state = await app.pg.query(
+        `DELETE FROM google_calendar_oauth_states
+         WHERE state_hash = $1 AND expires_at > now()
+         RETURNING user_id`,
+        [stateHash]
+      );
+      if (!state.rows.length) {
+        return reply.code(400).send({ error: 'Google Calendar authorization state is invalid or expired' });
+      }
+
+      const token = await app.googleCalendar.exchangeCode(request.query.code);
+      if (!token.refresh_token) {
+        return reply.code(502).send({ error: 'Google did not provide a refresh token; reconnect and grant access' });
+      }
+      await app.pg.query(
+        `INSERT INTO google_calendar_connection (id, refresh_token_encrypted, appointment_calendar_id, owner_user_id)
+         VALUES (true, $1, NULLIF($2, ''), $3)
+         ON CONFLICT (id) DO UPDATE SET
+           refresh_token_encrypted = EXCLUDED.refresh_token_encrypted,
+           owner_user_id = COALESCE(EXCLUDED.owner_user_id, google_calendar_connection.owner_user_id),
+           appointment_calendar_id = COALESCE(
+             google_calendar_connection.appointment_calendar_id,
+             EXCLUDED.appointment_calendar_id
+           ),
+           updated_at = now()`,
+        [
+          encryptSecret(token.refresh_token, config.googleTokenEncryptionKey),
+          config.googleAppointmentCalendarId,
+          state.rows[0].user_id
+        ]
+      );
+      return { connected: true, message: 'Google Calendar is connected. Select calendars in the RMT dashboard.' };
+    } catch (error) {
+      app.log.error({ err: error }, 'Google Calendar authorization callback failed');
+      return reply.code(503).send({ error: 'Google Calendar could not be connected' });
+    }
+  });
+
+  app.get('/api/v1/staff/calendar', async (request, reply) => {
+    if (!(await authorizeStaff(request, config.staffApiToken, app.pg))) {
+      return reply.code(config.staffApiToken ? 401 : 503)
+        .send({ error: config.staffApiToken ? 'Staff authorization required' : 'Staff API is not configured' });
+    }
+
+    try {
+      const connection = await getCalendarConnection(app.pg);
+      if (!connection) return { connected: false, calendars: [], selectedCalendarIds: [], appointmentCalendarId: null };
+      if (request.clinicUser?.id && connection.owner_user_id
+        && request.clinicUser.id !== connection.owner_user_id) {
+        return reply.code(403).send({ error: 'This calendar connection belongs to another therapist' });
+      }
+      const accessToken = await getCalendarAccessToken(
+        app.pg, app.googleCalendar, config.googleTokenEncryptionKey, connection
+      );
+      const { items = [] } = await app.googleCalendar.listCalendars(accessToken);
+      await auditStaffAccess(app.pg, request, 'therapist.calendar.read', 'calendar', null);
+      return {
+        connected: true,
+        calendars: items.map(({ id, summary, primary, accessRole }) => ({ id, summary, primary: Boolean(primary), accessRole })),
+        selectedCalendarIds: connection.selected_calendar_ids,
+        appointmentCalendarId: connection.appointment_calendar_id
+      };
+    } catch (error) {
+      app.log.error({ err: error }, 'Could not load Google Calendars');
+      return reply.code(503).send({ error: 'Google Calendars are temporarily unavailable' });
+    }
+  });
+
+  app.put('/api/v1/staff/calendar', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['selectedCalendarIds', 'appointmentCalendarId'],
+        additionalProperties: false,
+        properties: {
+          selectedCalendarIds: {
+            type: 'array',
+            maxItems: 100,
+            uniqueItems: true,
+            items: { type: 'string', minLength: 1, maxLength: 256 }
+          },
+          appointmentCalendarId: { type: 'string', minLength: 1, maxLength: 256 }
+        }
+      }
+    }
+  }, async (request, reply) => {
+    if (!(await authorizeStaff(request, config.staffApiToken, app.pg))) {
+      return reply.code(config.staffApiToken ? 401 : 503)
+        .send({ error: config.staffApiToken ? 'Staff authorization required' : 'Staff API is not configured' });
+    }
+
+    try {
+      const connection = await getCalendarConnection(app.pg);
+      if (!connection) return reply.code(409).send({ error: 'Connect Google Calendar before selecting calendars' });
+      if (request.clinicUser?.id && connection.owner_user_id
+        && request.clinicUser.id !== connection.owner_user_id) {
+        return reply.code(403).send({ error: 'This calendar connection belongs to another therapist' });
+      }
+      const accessToken = await getCalendarAccessToken(
+        app.pg, app.googleCalendar, config.googleTokenEncryptionKey, connection
+      );
+      const { items = [] } = await app.googleCalendar.listCalendars(accessToken);
+      const byId = new Map(items.map(item => [item.id, item]));
+      const selected = request.body.selectedCalendarIds;
+      const appointmentCalendar = byId.get(request.body.appointmentCalendarId);
+      if (
+        selected.some(id => !byId.has(id))
+        || !appointmentCalendar
+        || !['owner', 'writer'].includes(appointmentCalendar.accessRole)
+      ) {
+        return reply.code(400).send({ error: 'Choose accessible calendars and a writable appointment calendar' });
+      }
+
+      await app.pg.query(
+        `UPDATE google_calendar_connection
+         SET selected_calendar_ids = $1, appointment_calendar_id = $2, updated_at = now()
+         WHERE id = true`,
+        [selected, request.body.appointmentCalendarId]
+      );
+      await auditStaffAccess(app.pg, request, 'therapist.calendar.update', 'calendar', null);
+      return { selectedCalendarIds: selected, appointmentCalendarId: request.body.appointmentCalendarId };
+    } catch (error) {
+      app.log.error({ err: error }, 'Could not save Google Calendar selection');
+      return reply.code(503).send({ error: 'Google Calendar settings could not be saved' });
+    }
+  });
 
   app.get('/api/v1/availability', {
     schema: {
@@ -156,7 +430,8 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
       }
 
       const slots = await getAvailableSlots(
-        app.pg, date, request.query.durationMinutes, service.bufferMinutes
+        app.pg, date, request.query.durationMinutes, service.bufferMinutes,
+        app.googleCalendar, config.googleTokenEncryptionKey
       );
       return { date, timeZone: TIME_ZONE, bufferMinutes: service.bufferMinutes, slots };
     } catch (error) {
@@ -213,7 +488,10 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
         return reply.code(400).send({ error: 'The selected service or session duration is invalid' });
       }
 
-      const slots = await getAvailableSlots(app.pg, date, durationMinutes, service.bufferMinutes);
+      const slots = await getAvailableSlots(
+        app.pg, date, durationMinutes, service.bufferMinutes,
+        app.googleCalendar, config.googleTokenEncryptionKey
+      );
       if (!slots.some(slot => slot.time === time)) {
         return reply.code(409).send({ error: 'That appointment time is no longer available' });
       }
@@ -222,21 +500,26 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
       const { rows } = await app.pg.query(
         `INSERT INTO appointments
           (id, therapist_id, client_name, client_email, client_phone, service_id,
-           duration_minutes, buffer_minutes, start_at, end_at, time_zone, status, expires_at)
-         VALUES
-          ($1::uuid, 1, $2, $3, $4, $5, $6::integer, $9::integer,
-           $7::date + $8::time,
-           $7::date + $8::time + (($6::integer + $9::integer) * interval '1 minute'),
-           $10, 'pending', now() + interval '24 hours')
-         RETURNING id, status`,
+            duration_minutes, buffer_minutes, start_at, end_at, time_zone, status, expires_at,
+            patient_user_id)
+          VALUES
+           ($1::uuid, 1, $2, $3, $4, $5, $6::integer, $9::integer,
+            $7::date + $8::time,
+            $7::date + $8::time + (($6::integer + $9::integer) * interval '1 minute'),
+            $10, 'pending', now() + interval '24 hours',
+            (SELECT id FROM clinic_users
+             WHERE email = $3 AND role = 'patient' AND email_verified_at IS NOT NULL AND active = true))
+          RETURNING id, status`,
         [id, clientName, clientEmail, clientPhone, serviceId,
           durationMinutes, date, time, service.bufferMinutes, TIME_ZONE]
       );
 
+      const notificationStatus = await notifyTherapists(app, 'A new appointment request is waiting for review.');
       return reply.code(201).send({
         requestId: rows[0].id,
         status: rows[0].status,
-        message: 'Your request is pending therapist approval.'
+        message: 'Your request is pending therapist approval.',
+        notificationStatus
       });
     } catch (error) {
       if (error.code === '23P01') {
@@ -248,7 +531,7 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
   });
 
   app.get('/api/v1/staff/appointment-requests', async (request, reply) => {
-    if (!authorizeStaff(request, config.staffApiToken)) {
+    if (!(await authorizeStaff(request, config.staffApiToken, app.pg))) {
       return reply.code(config.staffApiToken ? 401 : 503)
         .send({ error: config.staffApiToken ? 'Staff authorization required' : 'Staff API is not configured' });
     }
@@ -272,6 +555,7 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
          LIMIT 100`,
         [status || null]
       );
+      await auditStaffAccess(app, request, 'therapist.appointment_requests.read', 'appointment', null);
       return { appointmentRequests: rows };
     } catch (error) {
       app.log.error({ err: error }, 'Could not load appointment requests');
@@ -294,7 +578,7 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
       }
     }
   }, async (request, reply) => {
-    if (!authorizeStaff(request, config.staffApiToken)) {
+    if (!(await authorizeStaff(request, config.staffApiToken, app.pg))) {
       return reply.code(config.staffApiToken ? 401 : 503)
         .send({ error: config.staffApiToken ? 'Staff authorization required' : 'Staff API is not configured' });
     }
@@ -307,10 +591,21 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
     }
 
     const client = await app.pg.connect();
+    let createdEvent;
+    let accessToken;
+    let appointmentCalendarId;
+    let patientEmail;
     try {
       await client.query('BEGIN');
+      if (request.body.status === 'confirmed') {
+        await client.query('SELECT pg_advisory_xact_lock(74201, 1)');
+      }
       const existing = await client.query(
-        'SELECT id, status FROM appointments WHERE id = $1::uuid FOR UPDATE',
+        `SELECT id, status, to_char(start_at, 'YYYY-MM-DD') AS "startDate",
+                to_char(start_at, 'HH24:MI') AS "startTime",
+                to_char(end_at, 'YYYY-MM-DD') AS "endDate",
+                to_char(end_at, 'HH24:MI') AS "endTime"
+         FROM appointments WHERE id = $1::uuid FOR UPDATE`,
         [request.params.id]
       );
 
@@ -319,19 +614,92 @@ export async function buildApp({ config = loadConfig(), database, logger = true 
         return reply.code(409).send({ error: 'Only pending requests can be confirmed or rejected' });
       }
 
+      const appointment = existing.rows[0];
+      if (request.body.status === 'confirmed') {
+        const connection = await getCalendarConnection(client);
+        if (connection) {
+          appointmentCalendarId = connection.appointment_calendar_id;
+          if (!appointmentCalendarId) {
+            await client.query('ROLLBACK');
+            return reply.code(503).send({ error: 'Select a dedicated appointment calendar before confirming bookings' });
+          }
+
+          accessToken = await getCalendarAccessToken(
+            client, app.googleCalendar, config.googleTokenEncryptionKey, connection
+          );
+          const startAt = clinicDateTimeToIso(appointment.startDate, appointment.startTime);
+          const endAt = clinicDateTimeToIso(appointment.endDate, appointment.endTime);
+          const freeBusyStart = clinicDateTimeToIso(appointment.startDate, '00:00');
+          const freeBusyEnd = clinicDateTimeToIso(addDays(appointment.endDate, 1), '00:00');
+          const periods = await app.googleCalendar.getBusyPeriods(
+            accessToken, connection.selected_calendar_ids, freeBusyStart, freeBusyEnd
+          );
+          if (periods.some(period =>
+            Date.parse(period.start) < Date.parse(endAt)
+            && Date.parse(period.end) > Date.parse(startAt)
+          )) {
+            await client.query('ROLLBACK');
+            return reply.code(409).send({ error: 'This appointment now conflicts with an external calendar event' });
+          }
+          try {
+            createdEvent = await app.googleCalendar.createAppointmentEvent(
+              accessToken,
+              appointmentCalendarId,
+              { id: appointment.id, startAt, endAt }
+            );
+          } catch (error) {
+            if (error.statusCode !== 409) throw error;
+            createdEvent = await app.googleCalendar.getAppointmentEvent(
+              accessToken, appointmentCalendarId, appointment.id
+            );
+            if (createdEvent.extendedProperties?.private?.appointmentId !== appointment.id) {
+              throw new Error('An existing Google event does not match the appointment');
+            }
+          }
+          if (!createdEvent.id) throw new Error('Google Calendar did not return an event ID');
+        }
+      }
+
       const { rows } = await client.query(
-        `UPDATE appointments SET status = $2, updated_at = now()
+        `UPDATE appointments
+         SET status = $2, calendar_id = $3, calendar_event_id = $4, updated_at = now()
          WHERE id = $1::uuid AND status = 'pending'
          RETURNING id, status`,
-        [request.params.id, request.body.status]
+        [
+          request.params.id,
+          request.body.status,
+          createdEvent ? appointmentCalendarId : null,
+          createdEvent?.id || null
+        ]
       );
+      const patient = await client.query(
+        'SELECT client_email FROM appointments WHERE id = $1::uuid',
+        [request.params.id]
+      );
+      patientEmail = patient.rows[0]?.client_email;
+      if (request.clinicUser?.id) {
+        await auditStaffAccess(client, request, `therapist.appointment.${request.body.status}`, 'appointment', request.params.id);
+      }
       await client.query('COMMIT');
-      return { appointmentRequest: rows[0] };
+      const notificationStatus = await notifyOne(
+        app, patientEmail,
+        request.body.status === 'confirmed'
+          ? 'Your ErinGlen Wellness appointment request has been updated. Sign in to your patient portal for details.'
+          : 'Your ErinGlen Wellness appointment request has been updated. Please contact the clinic if you have questions.'
+      );
+      return { appointmentRequest: rows[0], notificationStatus };
     } catch (error) {
       try {
         await client.query('ROLLBACK');
       } catch (rollbackError) {
         app.log.error({ err: rollbackError }, 'Could not roll back appointment decision');
+      }
+      if (createdEvent?.id && appointmentCalendarId && accessToken) {
+        try {
+          await app.googleCalendar.deleteEvent(accessToken, appointmentCalendarId, createdEvent.id);
+        } catch (cleanupError) {
+          app.log.error({ err: cleanupError }, 'Could not remove uncommitted Google Calendar event');
+        }
       }
       if (error.code === '23P01') {
         return reply.code(409).send({ error: 'This request conflicts with another active appointment' });
@@ -425,7 +793,7 @@ export function generateSlots({
   return result;
 }
 
-async function getAvailableSlots(pool, date, durationMinutes, bufferMinutes) {
+async function getAvailableSlots(pool, date, durationMinutes, bufferMinutes, calendar, tokenKey) {
   await expirePendingRequests(pool);
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
   const windowsResult = await pool.query(
@@ -446,14 +814,47 @@ async function getAvailableSlots(pool, date, durationMinutes, bufferMinutes) {
        AND end_at > $1::date`,
     [date]
   );
+  const externalBusy = await getExternalBusyForDate(pool, calendar, tokenKey, date);
 
   return generateSlots({
     date,
     durationMinutes,
     bufferMinutes,
     availability: windowsResult.rows,
-    busy: busyResult.rows
+    busy: [...busyResult.rows, ...externalBusy]
   });
+}
+
+async function getCalendarConnection(pool) {
+  const { rows } = await pool.query(
+    `SELECT refresh_token_encrypted, selected_calendar_ids, appointment_calendar_id
+     FROM google_calendar_connection WHERE id = true`
+  );
+  return rows[0] || null;
+}
+
+async function getCalendarAccessToken(pool, calendar, tokenKey, connection) {
+  if (!calendar.configured() || !tokenKey) {
+    throw new Error('Google Calendar integration is not configured');
+  }
+  const refreshToken = decryptSecret(connection.refresh_token_encrypted, tokenKey);
+  return calendar.refreshAccessToken(refreshToken);
+}
+
+async function getExternalBusyForDate(pool, calendar, tokenKey, date) {
+  const connection = await getCalendarConnection(pool);
+  if (!connection || connection.selected_calendar_ids.length === 0) return [];
+  const accessToken = await getCalendarAccessToken(pool, calendar, tokenKey, connection);
+  const start = clinicDateTimeToIso(date, '00:00');
+  const end = clinicDateTimeToIso(addDays(date, 1), '00:00');
+  const periods = await calendar.getBusyPeriods(
+    accessToken, connection.selected_calendar_ids, start, end
+  );
+
+  return periods.map(period => ({
+    startAt: clinicTimeForDate(period.start, date),
+    endAt: clinicTimeForDate(period.end, date)
+  }));
 }
 
 async function getService(pool, serviceId) {
@@ -473,13 +874,73 @@ async function expirePendingRequests(pool) {
   );
 }
 
-function authorizeStaff(request, staffApiToken) {
-  if (!staffApiToken) return false;
+async function notifyTherapists(app, text) {
+  if (!app.clinicSecurity.isMailConfigured()) return 'not_configured';
+  try {
+    const { rows } = await app.pg.query(
+      `SELECT email FROM clinic_users
+       WHERE role IN ('therapist', 'admin') AND active = true AND email_verified_at IS NOT NULL`
+    );
+    if (!rows.length) return 'no_recipients';
+    const results = await Promise.all(rows.map(({ email }) =>
+      notifyOne(app, email, text)
+    ));
+    return results.every(status => status === 'sent') ? 'sent' : 'failed';
+  } catch (error) {
+    app.log.error({ err: error }, 'Therapist notification could not be delivered');
+    return 'failed';
+  }
+}
+
+async function notifyOne(app, email, text) {
+  if (!email) return 'no_recipient';
+  if (!app.clinicSecurity.isMailConfigured()) return 'not_configured';
+  try {
+    await app.clinicSecurity.sendMail({
+      to: email,
+      subject: 'ErinGlen Wellness appointment update',
+      text
+    });
+    return 'sent';
+  } catch (error) {
+    app.log.error({ err: error }, 'Clinic notification could not be delivered');
+    return 'failed';
+  }
+}
+
+async function auditStaffAccess(database, request, action, resourceType, resourceId) {
+  if (!request.clinicUser?.id) return;
+  await database.query(
+    `INSERT INTO clinic_audit_log (actor_user_id, action, resource_type, resource_id)
+     VALUES ($1, $2, $3, $4)`,
+    [request.clinicUser.id, action, resourceType, resourceId]
+  );
+}
+
+async function authorizeStaff(request, staffApiToken, database) {
   const authorization = request.headers.authorization || '';
   const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-  const expectedHash = createHash('sha256').update(staffApiToken).digest();
-  const suppliedHash = createHash('sha256').update(supplied).digest();
-  return timingSafeEqual(expectedHash, suppliedHash);
+  if (staffApiToken && supplied) {
+    const expectedHash = createHash('sha256').update(staffApiToken).digest();
+    const suppliedHash = createHash('sha256').update(supplied).digest();
+    if (timingSafeEqual(expectedHash, suppliedHash)) return true;
+  }
+  const cookies = Object.fromEntries((request.headers.cookie || '').split(';').map(part => {
+    const [name, ...value] = part.trim().split('=');
+    return [name, value.join('=')];
+  }));
+  const session = cookies.eringlen_session;
+  if (!session) return false;
+  const { rows } = await database.query(
+    `SELECT u.id, u.role FROM clinic_sessions s JOIN clinic_users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active = true
+       AND u.role IN ('therapist', 'admin')`,
+    [createHash('sha256').update(session).digest('hex')]
+  );
+  if (rows.length) {
+    request.clinicUser = rows[0];
+  }
+  return rows.length > 0;
 }
 
 function isValidDate(value) {
@@ -514,6 +975,51 @@ function getClinicDate() {
   return getClinicDateTime().date;
 }
 
+function clinicDateTimeToIso(date, time) {
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  const localAsUtc = Date.UTC(year, month - 1, day, hour, minute);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(new Date(localAsUtc));
+  const values = Object.fromEntries(parts.map(part => [part.type, Number(part.value)]));
+  const representedAsUtc = Date.UTC(
+    values.year, values.month - 1, values.day, values.hour, values.minute, values.second
+  );
+  return new Date(localAsUtc - (representedAsUtc - localAsUtc)).toISOString();
+}
+
+function clinicTimeForDate(instant, date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(new Date(instant));
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  const localDate = `${values.year}-${values.month}-${values.day}`;
+  if (localDate < date) return '00:00:00';
+  if (localDate > date) return '23:59:59';
+  return `${values.hour}:${values.minute}:${values.second}`;
+}
+
+function addDays(date, days) {
+  const value = new Date(`${date}T12:00:00Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
 function timeToMinutes(time) {
   const [hours, minutes] = time.split(':').map(Number);
   return hours * 60 + minutes;
@@ -538,12 +1044,56 @@ async function start() {
   try {
     await app.ready();
     await applyMigrations(app.pg);
+    if (config.seedDevelopmentUsers) {
+      await seedDevelopmentUsers(app.pg);
+    }
     await app.listen({ host: config.host, port: config.port });
   } catch (error) {
     app.log.error(error);
     await app.close();
     process.exitCode = 1;
   }
+}
+
+async function seedDevelopmentUsers(database) {
+  await database.query(
+    `INSERT INTO clinic_users
+       (id, email, display_name, role, active, email_verified_at)
+     VALUES
+       ('d3a00000-0000-4000-8000-000000000001', 'patient@example.invalid',
+        'Alex Example', 'patient', true, now()),
+       ('d3a00000-0000-4000-8000-000000000002', 'therapist@example.invalid',
+        'Taylor Example', 'therapist', true, now())
+     ON CONFLICT (email) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       role = EXCLUDED.role,
+       active = true,
+       email_verified_at = COALESCE(clinic_users.email_verified_at, now()),
+       updated_at = now()`
+  );
+  await database.query(
+    `INSERT INTO appointments
+       (id, therapist_id, client_name, client_email, client_phone, service_id,
+        duration_minutes, buffer_minutes, start_at, end_at, time_zone, status, expires_at,
+        patient_user_id)
+     SELECT
+       'd3a00000-0000-4000-8000-000000000003', 1, 'Alex Example',
+       'patient@example.invalid', '647-555-0100', 'swedish-massage',
+       60, 15, '2030-01-15 10:00:00', '2030-01-15 11:15:00',
+       'America/Toronto', 'confirmed', now() + interval '30 days', u.id
+     FROM clinic_users u
+     WHERE u.email = 'patient@example.invalid'
+       AND NOT EXISTS (
+         SELECT 1 FROM appointments
+         WHERE client_email = 'patient@example.invalid'
+           AND start_at = '2030-01-15 10:00:00'
+       )
+     ON CONFLICT (id) DO NOTHING`
+  );
+  console.info(
+    'Seeded fictional local accounts: patient@example.invalid and therapist@example.invalid. ' +
+    'Request their sign-in links to test each portal.'
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

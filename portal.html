@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Patient Portal | ErinGlen Wellness</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="portal.css">
+</head>
+<body>
+  <header class="portal-header">
+    <a href="index.html" class="portal-brand">ErinGlen Wellness</a>
+    <a href="index.html">Return to website</a>
+  </header>
+  <main class="portal-shell">
+    <h1>Patient Portal</h1>
+    <p class="portal-warning">Development portal. Use fictional information only. Do not submit real health information.</p>
+    <p id="portalStatus" class="portal-status" role="status" aria-live="polite"></p>
+
+    <section id="authPanel" class="portal-card">
+      <h2>Sign in or create a patient account</h2>
+      <form id="registerForm" class="portal-form">
+        <h3>New patient</h3>
+        <label>Name <input name="name" required minlength="2" maxlength="120"></label>
+        <label>Email <input name="email" type="email" required maxlength="254"></label>
+        <label>Phone <input name="phone" type="tel" required minlength="7" maxlength="30"></label>
+        <button type="submit">Create account</button>
+      </form>
+      <form id="loginForm" class="portal-form">
+        <h3>Returning patient</h3>
+        <label>Email <input name="email" type="email" required maxlength="254"></label>
+        <button type="submit">Email me a sign-in link</button>
+      </form>
+    </section>
+
+    <section id="patientPanel" class="portal-card" hidden>
+      <div class="portal-heading">
+        <h2>Your appointments and forms</h2>
+        <button id="logoutButton" type="button" class="secondary-button">Sign out</button>
+      </div>
+      <p id="patientGreeting"></p>
+      <div id="appointmentsList"></div>
+      <h2>Your receipts</h2>
+      <div id="receiptsList"></div>
+    </section>
+  </main>
+  <script src="portal.js?v=20261230-2"></script>
+</body>
+</html>

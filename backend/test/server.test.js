@@ -40,6 +40,10 @@ class FakeDatabase {
       return { rows: [] };
     }
 
+    if (sql.includes('FROM google_calendar_connection')) {
+      return { rows: [] };
+    }
+
     if (sql.includes('INSERT INTO appointments')) {
       const [id, name, email, phone, serviceId, duration, date, time, buffer] = params;
       const start = timeToMinutes(time);
@@ -87,6 +91,20 @@ class FakeDatabase {
       };
     }
 
+    if (sql.includes('SELECT id, status, to_char(start_at')) {
+      const appointment = this.appointments.find(item => item.id === params[0]);
+      return {
+        rows: appointment ? [{
+          id: appointment.id,
+          status: appointment.status,
+          startDate: appointment.date,
+          startTime: appointment.time,
+          endDate: appointment.date,
+          endTime: appointment.endTime
+        }] : []
+      };
+    }
+
     if (sql.includes('to_char(start_at,') && sql.includes('FROM appointments')) {
       const date = params[0];
       return {
@@ -106,14 +124,21 @@ class FakeDatabase {
       return { rows: appointment ? [{ id: appointment.id, status: appointment.status }] : [] };
     }
 
-    if (sql.includes('UPDATE appointments SET status = $2')) {
+    if (sql.includes('UPDATE appointments') && sql.includes('SET status = $2')) {
       const appointment = this.appointments.find(item => item.id === params[0]);
       if (!appointment || appointment.status !== 'pending') return { rows: [] };
       appointment.status = params[1];
       return { rows: [{ id: appointment.id, status: appointment.status }] };
     }
 
-    if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
+    if (sql.includes('SELECT client_email FROM appointments')) {
+      const appointment = this.appointments.find(item => item.id === params[0]);
+      return { rows: appointment ? [{ client_email: appointment.email }] : [] };
+    }
+
+    if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql) || sql.includes('pg_advisory_xact_lock')) {
+      return { rows: [] };
+    }
     throw new Error(`Unexpected SQL in test: ${sql}`);
   }
 
@@ -384,7 +409,7 @@ test('pending requests reserve slots and staff can approve them using the staff 
       },
       payload: { status: 'confirmed' }
     });
-    assert.equal(approved.statusCode, 200);
+    assert.equal(approved.statusCode, 200, approved.body);
     assert.equal(approved.json().appointmentRequest.status, 'confirmed');
   } finally {
     await app.close();
@@ -449,13 +474,27 @@ test('configuration validates frontend origin and port', () => {
   assert.equal(loadConfig({
     NODE_ENV: 'development',
     DATABASE_MODE: 'pglite',
-    FRONTEND_ORIGIN: 'http://localhost:8000'
+    FRONTEND_ORIGIN: 'http://localhost:8000',
+    HOST: '127.0.0.1',
+    DEV_SEED_USERS: 'true'
   }).databaseMode, 'pglite');
+  assert.throws(
+    () => loadConfig({ NODE_ENV: 'development', DATABASE_MODE: 'pglite', DEV_SEED_USERS: 'true' }),
+    /PGlite bound to localhost/
+  );
   assert.throws(
     () => loadConfig({ NODE_ENV: 'production', DATABASE_MODE: 'pglite' }),
     /local development only/
   );
   assert.throws(() => loadConfig({ PORT: '70000' }), /PORT must be/);
+  assert.throws(
+    () => loadConfig({ SMTP_HOST: 'smtp.example.invalid' }),
+    /SMTP_HOST and SMTP_FROM must be configured together/
+  );
+  assert.throws(
+    () => loadConfig({ SMTP_USER: 'mailer', SMTP_PASSWORD: '' }),
+    /SMTP_USER and SMTP_PASSWORD must be configured together/
+  );
   assert.throws(
     () => loadConfig({ ENABLE_BOOKING_REQUESTS: 'true' }),
     /STAFF_API_TOKEN must be configured/
@@ -464,4 +503,24 @@ test('configuration validates frontend origin and port', () => {
     () => loadConfig({ STAFF_API_TOKEN: 'short' }),
     /at least 32 characters/
   );
+  assert.throws(
+    () => loadConfig({ GOOGLE_CLIENT_ID: 'client-id' }),
+    /must be configured together/
+  );
+  assert.throws(
+    () => loadConfig({
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+      GOOGLE_REDIRECT_URI: 'https://api.example.test/callback'
+    }),
+    /32-byte key/
+  );
+  assert.equal(loadConfig({
+    NODE_ENV: 'development',
+    FRONTEND_ORIGIN: 'http://localhost:8000',
+    GOOGLE_CLIENT_ID: 'client-id',
+    GOOGLE_CLIENT_SECRET: 'client-secret',
+    GOOGLE_REDIRECT_URI: 'http://localhost:3000/api/v1/calendar/oauth/callback',
+    GOOGLE_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32).toString('base64')
+  }).googleTokenEncryptionKey.length, 32);
 });

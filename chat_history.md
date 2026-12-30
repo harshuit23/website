@@ -79,7 +79,7 @@ The user verified the live API through Cloudflare:
 
 These results verify the user's active public tunnel/API path and the implemented Origin check for the observed requests. They do not constitute user authentication: non-browser clients can forge an Origin header.
 
-## Current scope and recommended next milestones
+## Scope at the initial infrastructure stage
 
 The backend is still an infrastructure foundation, not a complete clinic-management system:
 
@@ -111,4 +111,22 @@ The first development milestone from `eringlen_prompt.txt` is now implemented in
 - Public request creation is disabled by default, unknown form fields are rejected, requests are rate-limited, and no free-text clinical notes are collected.
 - The Ubuntu deployment and manual Cloudflare Pages upload have not been performed for this milestone.
 
-Backend tests and JavaScript syntax checks passed in the Windows workspace. Docker/PostgreSQL are unavailable there, so the SQL migration and Compose deployment still need validation on Ubuntu with fictional data. Google Calendar, patient login, email notifications, intake, SOAP notes, payments, receipts, and a browser-based RMT portal remain subsequent milestones.
+Backend tests and JavaScript syntax checks passed in the Windows workspace. Docker/PostgreSQL are unavailable there, so the SQL migration and Compose deployment still need validation on Ubuntu with fictional data.
+
+## Expanded clinic-management development
+
+The project subsequently expanded from scheduling into account-based patient and therapist portals:
+
+- Added Google OAuth/calendar integration with selected-calendar free/busy checks, generic event creation, encrypted refresh tokens, and scheduling conflict rechecks.
+- Added passwordless account registration/sign-in links, one-time email verification, hashed session tokens, HttpOnly cookies, and patient/therapist/admin role checks. Therapist/admin accounts are provisioned by a backend script.
+- Added patient appointment access, encrypted intake and consent forms, therapist review, and completion workflow. Verified patient accounts are linked to guest appointments by exact email match; this is not strong identity proofing.
+- Added encrypted SOAP drafts, explicit signing, immutable signed notes, and append-only amendments.
+- Added manual invoice/payment/refund recording and PDF receipts. No card processor, insurer adjudication, credit-memo PDF, or automatic billing is included.
+- Added optional SMTP for sign-in links and generic appointment, form-submission, payment, and refund notifications. Delivery is best-effort; there is no durable outbox/retry worker.
+- Added clinical feature gating and AES-256-GCM application-level encryption, configured through environment variables. The encryption key must be backed up separately from the database.
+- Added patient and therapist static portal pages while preserving the existing Cloudflare Pages site and backend deployment architecture.
+- Added deployment setup and troubleshooting notes, including SMTP, clinical encryption key, feature gates, and therapist/admin provisioning. The PGlite memory-start command is now cross-platform.
+
+Verification in the Windows workspace: the full backend suite passed (19 tests), syntax checks and `git diff --check` passed, and the in-memory PGlite API returned HTTP 200 on `/health` and the expected disabled status for booking. The local smoke-test process was stopped afterward. Google OAuth, real SMTP delivery, Compose/PostgreSQL deployment, and Cloudflare production deployment were not tested as part of this milestone.
+
+Use fictional data only. This work is not PHIPA compliance certification or production authorization. Before real patient information is considered, complete independent privacy/security/legal review, account identity and recovery review, MFA planning, retention/deletion controls, secure backup and restore drills, monitoring, and operational procedures.

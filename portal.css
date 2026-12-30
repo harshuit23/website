@@ -1,0 +1,94 @@
+.portal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1rem max(20px, calc((100% - 1100px) / 2));
+  background: #fff;
+  box-shadow: var(--shadow);
+}
+.portal-brand { color: var(--primary-color); font-size: 1.25rem; font-weight: 700; text-decoration: none; }
+.portal-shell { max-width: 1000px; margin: 3rem auto; padding: 0 20px; }
+.portal-shell h1 { color: var(--primary-color); margin-bottom: .5rem; }
+.portal-card { background: white; border-radius: 12px; box-shadow: var(--shadow); padding: 1.5rem; margin: 1.5rem 0; }
+.portal-card h2, .portal-card h3 { color: var(--primary-color); margin-bottom: .75rem; }
+.portal-warning { padding: .8rem 1rem; border-left: 4px solid #b45309; background: #fff7ed; }
+.portal-status { min-height: 1.5rem; color: var(--primary-color); margin: .75rem 0; }
+.portal-status.error { color: #a11b1b; }
+.portal-form { display: grid; gap: .75rem; max-width: 520px; margin: 1.5rem 0; }
+.portal-form label { display: grid; gap: .3rem; font-weight: 600; }
+.portal-form input, .portal-form textarea, .portal-form select { width: 100%; padding: .65rem; border: 1px solid #aaa; border-radius: 5px; font: inherit; }
+.portal-form textarea { min-height: 85px; resize: vertical; }
+.portal-form button, .portal-button, button.portal-button { width: fit-content; padding: .65rem 1rem; border: 0; border-radius: 5px; background: var(--primary-color); color: white; cursor: pointer; font: inherit; }
+.portal-form button:disabled, .portal-button:disabled { opacity: .6; cursor: wait; }
+.secondary-button { padding: .55rem .8rem; border: 1px solid #777; border-radius: 5px; background: white; color: #333; font: inherit; cursor: pointer; }
+.portal-heading, .portal-actions { display: flex; gap: .75rem; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.appointment-card, .invoice-card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+.appointment-card h3 { margin-bottom: .4rem; }
+.appointment-card details { margin-top: .75rem; }
+.inline-form { display: grid; gap: .6rem; margin: .8rem 0; }
+.pill { display: inline-block; padding: .15rem .5rem; border-radius: 999px; background: #edf4ee; color: #264b32; font-size: .85rem; }
+.data-view { white-space: pre-wrap; overflow-wrap: anywhere; background: #f5f3f0; padding: .75rem; border-radius: 5px; }
+.calendar-list { display: grid; gap: .45rem; margin: 1rem 0; }
+.soap-form { display: grid; gap: .9rem; margin-top: 1rem; }
+.soap-form > label, .soap-panel label { display: grid; gap: .35rem; font-weight: 600; }
+.soap-form input:not([type="checkbox"]), .soap-form textarea, .soap-form select,
+.soap-history-dialog select { width: 100%; padding: .65rem; border: 1px solid #aaa; border-radius: 5px; font: inherit; }
+.soap-form textarea { min-height: 100px; resize: vertical; }
+.soap-template-guide { margin: -.5rem 0 0; color: #555; }
+.soap-toolbar { justify-content: flex-start; margin: .75rem 0; }
+.soap-tablist { display: flex; gap: .4rem; overflow-x: auto; border-bottom: 1px solid #ccc; }
+.soap-tablist [role="tab"] { padding: .65rem .8rem; border: 0; border-bottom: 3px solid transparent; background: transparent; color: #333; font: inherit; white-space: nowrap; cursor: pointer; }
+.soap-tablist [aria-selected="true"] { border-bottom-color: var(--primary-color); color: var(--primary-color); font-weight: 700; }
+.soap-panel { padding: 1rem 0; }
+.soap-finalize { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 1rem; background: #f5f3f0; border-radius: 6px; }
+.soap-finalize label { display: flex; gap: .5rem; align-items: flex-start; }
+.soap-history-dialog { width: min(1000px, calc(100vw - 2rem)); max-width: 1000px; max-height: 90vh; padding: 1.25rem; border: 0; border-radius: 12px; box-shadow: 0 12px 40px #0004; overflow: auto; }
+.soap-history-dialog::backdrop { background: #0008; }
+.soap-history-dialog > header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.soap-history-dialog h2 { margin: 0; color: var(--primary-color); }
+.soap-history-layout, .soap-version-layout { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 1rem; }
+.soap-history-layout aside { display: grid; align-content: start; gap: .6rem; }
+.soap-history-list { display: grid; align-content: start; gap: .5rem; max-height: 55vh; overflow-y: auto; }
+.soap-history-item { width: 100%; padding: .7rem; border: 1px solid #ccc; border-radius: 5px; background: #fff; color: #333; font: inherit; text-align: left; cursor: pointer; }
+.soap-history-item.selected { border-color: var(--primary-color); background: #edf4ee; }
+.soap-history-content { min-width: 0; }
+.soap-history-content p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.soap-version-layout { margin-bottom: 1rem; }
+.soap-version-dialog > .portal-button { margin-top: 1rem; }
+.therapist-workspace { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.therapist-sidebar { position: sticky; top: 1rem; display: grid; gap: .35rem; padding: .75rem; border-radius: 12px; background: var(--primary-color); box-shadow: var(--shadow); }
+.workspace-tab { width: 100%; padding: .85rem 1rem; border: 0; border-radius: 6px; background: transparent; color: white; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.workspace-tab:hover, .workspace-tab.active { background: rgb(0 0 0 / 22%); }
+.workspace-content { min-width: 0; }
+.workspace-content > .workspace-view > .portal-card:first-child { margin-top: 0; }
+.client-file-tabs { display: flex; gap: .25rem; overflow-x: auto; margin: 1rem 0; border-bottom: 1px solid #ddd; }
+.client-file-tab { flex: 0 0 auto; padding: .7rem .85rem; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--text-dark); font: inherit; cursor: pointer; }
+.client-file-tab:hover, .client-file-tab.active { border-bottom-color: var(--primary-color); color: var(--primary-color); font-weight: 700; }
+.client-file-view { min-width: 0; }
+.client-file-view > .portal-form { max-width: 680px; }
+.client-file-view textarea { min-height: 100px; }
+.client-record-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.client-file-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.client-search-card .portal-actions { justify-content: flex-start; }
+[hidden] { display: none !important; }
+@media (max-width: 600px) {
+  .portal-shell { margin: 1.5rem auto; }
+  .portal-card { padding: 1rem; }
+  .therapist-workspace { grid-template-columns: 1fr; gap: .75rem; }
+  .therapist-sidebar { position: sticky; top: 0; z-index: 20; display: flex; gap: .25rem; overflow-x: auto; padding: .5rem; border-radius: 8px; }
+  .workspace-tab { flex: 0 0 auto; width: auto; padding: .65rem .75rem; white-space: nowrap; text-align: center; }
+  .soap-history-layout, .soap-version-layout { grid-template-columns: 1fr; }
+  .soap-history-dialog { padding: 1rem; }
+  .soap-history-list { max-height: 30vh; }
+}
+@media print {
+  body * { visibility: hidden !important; }
+  .soap-print-target, .soap-print-target *,
+  .soap-print-dialog, .soap-print-dialog * { visibility: visible !important; }
+  .soap-print-target { position: absolute !important; inset: 0 !important; width: 100% !important; margin: 0 !important; padding: 0 !important; border: 0 !important; box-shadow: none !important; }
+  .soap-print-dialog { position: absolute !important; inset: 0 !important; width: 100% !important; max-width: none !important; max-height: none !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; border: 0 !important; box-shadow: none !important; }
+  .soap-print-target .soap-toolbar, .soap-print-target .soap-tablist,
+  .soap-print-target .soap-finalize, .soap-print-target .portal-actions,
+  .soap-print-dialog > header, .soap-print-dialog aside, .soap-print-dialog .portal-actions { display: none !important; }
+  .soap-print-target textarea, .soap-print-target input, .soap-print-target select { border: 0 !important; padding: 0 !important; }
+}

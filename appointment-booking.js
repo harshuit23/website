@@ -1,7 +1,9 @@
 (() => {
-    const API_BASE_URL = ['localhost', '127.0.0.1'].includes(window.location.hostname)
-        ? 'http://127.0.0.1:3000'
-        : 'https://api.eringlenwellness.ca';
+    const API_BASE_URL = window.location.hostname === 'localhost'
+        ? 'http://localhost:3000'
+        : window.location.hostname === '127.0.0.1'
+            ? 'http://127.0.0.1:3000'
+            : 'https://api.eringlenwellness.ca';
     const form = document.getElementById('appointmentForm');
     if (!form) return;
 
