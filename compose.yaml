@@ -25,8 +25,11 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: 3000
+      DATABASE_MODE: postgres
       DATABASE_URL: postgres://${POSTGRES_USER:-eringlen}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-eringlen}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://eringlenwellness.ca}
+      ENABLE_BOOKING_REQUESTS: ${ENABLE_BOOKING_REQUESTS:-false}
+      STAFF_API_TOKEN: ${STAFF_API_TOKEN:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}

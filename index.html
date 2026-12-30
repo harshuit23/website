@@ -359,7 +359,7 @@
             <div class="appointments-content">
                 <div class="booking-form-section">
                     <h3>Appointment Details</h3>
-                    <form id="appointmentForm" class="appointment-form" onsubmit="submitAppointment(event)">
+                    <form id="appointmentForm" class="appointment-form">
                         <div class="form-group">
                             <label for="apptName">Full Name *</label>
                             <input type="text" id="apptName" name="name" required placeholder="Your full name">
@@ -394,10 +394,7 @@
                             <label for="apptService">Service Type *</label>
                             <select id="apptService" name="service" required>
                                 <option value="">Select a service</option>
-                                <option value="Swedish Massage">Swedish Massage</option>
-                                <option value="Deep Tissue Massage">Deep Tissue Massage</option>
-                                <option value="Hot Stone Therapy">Hot Stone Therapy</option>
-                                <option value="Cupping Therapy">Cupping Therapy</option>
+                                <option value="">Loading services...</option>
                             </select>
                         </div>
 
@@ -405,23 +402,15 @@
                             <label for="apptDuration">Session Duration *</label>
                             <select id="apptDuration" name="duration" required>
                                 <option value="">Select duration</option>
-                                <option value="30 minutes">30 minutes</option>
-                                <option value="60 minutes">60 minutes</option>
-                                <option value="90 minutes">90 minutes</option>
+                                <option value="">Select a service first</option>
                             </select>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="apptNotes">Special Requests</label>
-                            <textarea id="apptNotes" name="notes"
-                                placeholder="Any special requests or medical conditions we should know about?"
-                                rows="4"></textarea>
                         </div>
 
                         <button type="submit" class="submit-appt-btn">Request Appointment</button>
                     </form>
 
-                    <div id="appointmentStatus" class="appointment-status" style="display:none;"></div>
+                    <div id="appointmentStatus" class="appointment-status" role="status" aria-live="polite"
+                        style="display:none;"></div>
                 </div>
             </div>
         </div>
@@ -483,143 +472,7 @@
     <script data-cfasync="false" src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script>
     <script src="script.js"></script>
 
-    <!-- Appointment Booking Script -->
-    <script>
-        // Availability schedule based on day of week
-        const availabilitySchedule = {
-            0: { name: 'Sunday', times: [], special: true, note: 'Please contact us for availability' },
-            1: { name: 'Monday', times: ['10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM', '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM'] },
-            2: { name: 'Tuesday', times: ['10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM', '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM', '3:00 PM', '3:30 PM', '4:00 PM', '4:30 PM', '5:00 PM', '5:30 PM', '6:00 PM', '6:30 PM', '7:00 PM', '7:30 PM'] },
-            3: { name: 'Wednesday', times: ['5:00 PM', '5:30 PM', '6:00 PM', '6:30 PM', '7:00 PM', '7:30 PM'] },
-            4: { name: 'Thursday', times: ['10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM', '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM'] },
-            5: { name: 'Friday', times: ['10:00 AM', '10:30 AM'] },
-            6: { name: 'Saturday', times: [], special: true, note: 'Please contact us for availability' }
-        };
-
-        // Update available times when date is selected
-        document.getElementById('apptDate').addEventListener('change', function () {
-            // Parse date string and convert to Toronto timezone (America/Toronto)
-            const [year, month, day] = this.value.split('-');
-            const utcDate = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
-
-            // Get day of week in Toronto timezone
-            const torontoDateStr = utcDate.toLocaleString('en-US', {
-                timeZone: 'America/Toronto',
-                weekday: 'long'
-            });
-
-            const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-            const dayOfWeek = dayNames.indexOf(torontoDateStr.split(',')[0]);
-            const schedule = availabilitySchedule[dayOfWeek];
-
-            const timeSelect = document.getElementById('apptTime');
-            const availabilityNote = document.getElementById('availabilityNote');
-
-            // Clear existing options except the first one
-            timeSelect.innerHTML = '';
-
-            if (schedule.special) {
-                // Weekend or special day
-                timeSelect.innerHTML = `<option value="">${schedule.note}</option>`;
-                availabilityNote.textContent = `${schedule.name}: ${schedule.note}`;
-                timeSelect.disabled = true;
-            } else {
-                // Regular day with available times
-                timeSelect.innerHTML = `<option value="">Select a time slot (${schedule.name})</option>`;
-
-                schedule.times.forEach(time => {
-                    const option = document.createElement('option');
-                    option.value = time;
-                    option.textContent = time;
-                    timeSelect.appendChild(option);
-                });
-
-                timeSelect.disabled = false;
-                availabilityNote.textContent = `${schedule.name}: ${schedule.times[0]} - ${schedule.times[schedule.times.length - 1]}`;
-            }
-        });
-
-        function submitAppointment(event) {
-            event.preventDefault();
-
-            console.log('=== APPOINTMENT SUBMISSION STARTED ===');
-
-            const name = document.getElementById('apptName').value;
-            const email = document.getElementById('apptEmail').value;
-            const phone = document.getElementById('apptPhone').value;
-            const date = document.getElementById('apptDate').value;
-            const time = document.getElementById('apptTime').value;
-            const service = document.getElementById('apptService').value;
-            const duration = document.getElementById('apptDuration').value;
-            const notes = document.getElementById('apptNotes').value;
-
-            console.log('Form data:', { name, email, phone, date, time, service, duration, notes });
-
-            const statusDiv = document.getElementById('appointmentStatus');
-            statusDiv.style.display = 'block';
-            statusDiv.className = 'appointment-status loading';
-            statusDiv.innerHTML = '<p>⏳ Processing your appointment request...</p>';
-
-            // Google Apps Script Web App URL - UPDATE THIS WITH YOUR SCRIPT URL
-            const GOOGLE_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxFqfHWYhrei9AuLbN4tGSnbq8mFbsI31kYZ_4V76lPowXhD4WUs9y_2eMbkupHmAQi/exec';
-
-            console.log('Sending to:', GOOGLE_APPS_SCRIPT_URL);
-
-            const payload = {
-                name: name,
-                email: email,
-                phone: phone,
-                date: date,
-                time: time,
-                service: service,
-                duration: duration,
-                notes: notes,
-                submissionDate: new Date().toISOString()
-            };
-
-            console.log('Payload:', payload);
-
-            fetch(GOOGLE_APPS_SCRIPT_URL, {
-                method: 'POST',
-                body: JSON.stringify(payload),
-                mode: 'no-cors'
-            })
-                .then(response => {
-                    console.log('✓ Fetch request successful');
-                    console.log('Response type:', response.type);
-                    console.log('Response status:', response.status);
-                    console.log('Response ok:', response.ok);
-
-                    statusDiv.className = 'appointment-status success';
-                    statusDiv.innerHTML = `
-                <i class="fas fa-check-circle"></i>
-                <p><strong>✓ Appointment Request Submitted!</strong></p>
-                <p>Thank you for your request! We'll send you a confirmation email at ${email} within 24 hours.</p>
-            `;
-
-                    // Reset form after 5 seconds
-                    setTimeout(() => {
-                        document.getElementById('appointmentForm').reset();
-                        statusDiv.style.display = 'none';
-                    }, 5000);
-
-                    return response;
-                })
-                .catch((error) => {
-                    console.error('❌ CATCH ERROR:', error);
-                    console.error('Error message:', error.message);
-                    console.error('Error stack:', error.stack);
-
-                    statusDiv.className = 'appointment-status error';
-                    statusDiv.innerHTML = `
-                <i class="fas fa-exclamation-circle"></i>
-                <p><strong>Error Submitting Request</strong></p>
-                <p>Please try again or call us directly at 647-772-0337</p>
-                <p style="font-size: 0.85rem; color: #666; margin-top: 10px;">Error: ${error.message}</p>
-            `;
-                });
-        }
-    </script>
+    <script src="appointment-booking.js"></script>
 
     <!-- WhatsApp Floating Button -->
     <a href="https://wa.me/16477720337?text=Hello" target="_blank" class="whatsapp-btn"
