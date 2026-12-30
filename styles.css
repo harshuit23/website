@@ -57,6 +57,15 @@ body {
     gap: 10px;
 }
 
+.logo img {
+    height: 100px;
+    width: auto;
+    object-fit: contain;
+    background-color: var(--white);
+    padding: 8px 12px;
+    border-radius: 8px;
+}
+
 .logo i {
     font-size: 2rem;
     color: var(--accent-color);
@@ -207,9 +216,108 @@ body {
     border-radius: 2px;
 }
 
+/* ========== PRICING SECTION ========== */
+.pricing-subtitle {
+    text-align: center;
+    color: var(--primary-color);
+    font-size: 1.8rem;
+    margin-top: 30px;
+    margin-bottom: 40px;
+    font-weight: 600;
+}
+
+.pricing-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 25px;
+    margin-bottom: 60px;
+}
+
+.price-card {
+    background: linear-gradient(135deg, var(--accent-color), #e8b866);
+    padding: 35px;
+    border-radius: 15px;
+    text-align: center;
+    box-shadow: 0 8px 25px rgba(212, 165, 116, 0.3);
+    transition: all 0.3s ease;
+    border: none;
+    color: var(--white);
+    position: relative;
+    overflow: hidden;
+}
+
+.price-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 15px;
+    pointer-events: none;
+}
+
+.price-card:hover {
+    transform: translateY(-15px) scale(1.05);
+    box-shadow: 0 15px 40px rgba(212, 165, 116, 0.5);
+}
+
+.price-card .duration {
+    font-size: 1.2rem;
+    font-weight: 600;
+    margin-bottom: 15px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.price-card .price {
+    font-size: 3rem;
+    font-weight: 700;
+    margin-bottom: 15px;
+    text-shadow: 0 3px 6px rgba(0, 0, 0, 0.2);
+}
+
+.price-card p {
+    font-size: 0.95rem;
+    color: rgba(255, 255, 255, 0.95);
+    line-height: 1.6;
+    margin: 0;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.price-card.add-on-card {
+    background: linear-gradient(135deg, var(--primary-color), #3d7a52);
+    grid-column: 1 / -1;
+    max-width: 600px;
+    margin: 0 auto;
+}
+
+.price-card.add-on-card .add-on {
+    font-size: 1.4rem;
+    font-weight: 700;
+    margin-bottom: 20px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.price-card.add-on-card .add-on-price {
+    font-size: 1.2rem;
+    font-weight: 600;
+    margin-bottom: 12px;
+    color: var(--accent-color);
+    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.price-card.add-on-card .add-on-price:last-child {
+    margin-bottom: 0;
+}
+
 .services-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+    grid-template-columns: repeat(4, 1fr);
     gap: 30px;
     margin-top: 40px;
 }
@@ -255,6 +363,111 @@ body {
     border-radius: 20px;
     font-weight: 600;
     font-size: 0.95rem;
+}
+
+/* ========== HOME VISIT SECTION ========== */
+.home-visit {
+    padding: 80px 0;
+    background: linear-gradient(135deg, #f9f7f5 0%, #f5f3f0 100%);
+}
+
+.home-visit-content {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+    gap: 40px;
+    margin-top: 50px;
+}
+
+.home-visit-service {
+    background: var(--white);
+    padding: 35px;
+    border-radius: 15px;
+    box-shadow: var(--shadow);
+    border-left: 5px solid var(--accent-color);
+}
+
+.home-visit-service h3 {
+    color: var(--primary-color);
+    font-size: 1.5rem;
+    margin-bottom: 25px;
+    font-weight: 600;
+}
+
+.home-visit-pricing {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 15px;
+}
+
+.visit-price-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 15px 20px;
+    background: linear-gradient(135deg, var(--light-bg), var(--white));
+    border-radius: 10px;
+    border: 2px solid var(--accent-color);
+    transition: all 0.3s ease;
+}
+
+.visit-price-card:hover {
+    background: linear-gradient(135deg, var(--accent-color), #e8b866);
+    color: var(--white);
+    transform: translateX(5px);
+}
+
+.visit-price-card.add-on {
+    background: linear-gradient(135deg, var(--primary-color), #3d7a52);
+    color: var(--white);
+    border-color: var(--primary-color);
+}
+
+.visit-price-card.add-on:hover {
+    background: linear-gradient(135deg, var(--primary-color), #2d4a2e);
+    transform: translateX(5px);
+}
+
+.visit-price-card .duration {
+    font-weight: 600;
+    font-size: 1.1rem;
+}
+
+.visit-price-card .price {
+    font-size: 1.3rem;
+    font-weight: 700;
+    color: var(--accent-color);
+}
+
+.visit-price-card:hover .price {
+    color: var(--white);
+}
+
+.visit-price-card.add-on .price {
+    color: var(--accent-color);
+}
+
+.home-visit-note {
+    grid-column: 1 / -1;
+    background: linear-gradient(135deg, var(--primary-color), #3d7a52);
+    color: var(--white);
+    padding: 30px;
+    border-radius: 15px;
+    text-align: center;
+    margin-top: 20px;
+}
+
+.home-visit-note p {
+    margin: 0;
+    font-size: 1.05rem;
+    line-height: 1.8;
+}
+
+.section-subtitle {
+    text-align: center;
+    color: var(--text-light);
+    font-size: 1.1rem;
+    margin-bottom: 40px;
+    font-weight: 500;
 }
 
 /* ========== ABOUT SECTION ========== */
@@ -319,6 +532,154 @@ body {
     font-size: 6rem;
     color: var(--accent-color);
     box-shadow: var(--shadow);
+}
+
+/* ========== INSURANCE BILLING SECTION ========== */
+.insurance-billing {
+    padding: 80px 0;
+    background: linear-gradient(135deg, #f5f3f0 0%, #fffbf7 100%);
+}
+
+.section-subtitle {
+    text-align: center;
+    color: var(--text-light);
+    font-size: 1.1rem;
+    margin-bottom: 50px;
+    font-weight: 500;
+}
+
+.insurance-content {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 50px;
+    align-items: flex-start;
+}
+
+.insurance-details h3 {
+    color: var(--primary-color);
+    font-size: 1.8rem;
+    margin-bottom: 20px;
+}
+
+.insurance-details p {
+    color: var(--text-light);
+    margin-bottom: 20px;
+    font-size: 1.05rem;
+    line-height: 1.8;
+}
+
+.insurance-benefits {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    margin: 30px 0;
+}
+
+.benefit-item {
+    display: flex;
+    gap: 15px;
+    padding: 20px;
+    background: var(--white);
+    border-radius: 10px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.08);
+    transition: all 0.3s ease;
+}
+
+.benefit-item:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+}
+
+.benefit-item i {
+    color: var(--accent-color);
+    font-size: 1.5rem;
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.benefit-item h4 {
+    color: var(--primary-color);
+    font-size: 1.05rem;
+    margin-bottom: 8px;
+}
+
+.benefit-item p {
+    font-size: 0.95rem;
+    margin-bottom: 0;
+    color: var(--text-light);
+}
+
+.insurance-contact-cta {
+    background: var(--accent-color);
+    color: var(--text-dark);
+    padding: 20px;
+    border-radius: 10px;
+    margin-top: 30px;
+    text-align: center;
+}
+
+.insurance-contact-cta p {
+    margin-bottom: 10px;
+    font-weight: 500;
+}
+
+.insurance-contact-cta a {
+    color: var(--primary-color);
+    text-decoration: none;
+    font-weight: 600;
+    transition: all 0.3s ease;
+}
+
+.insurance-contact-cta a:hover {
+    text-decoration: underline;
+}
+
+.insurance-providers h3 {
+    color: var(--primary-color);
+    font-size: 1.5rem;
+    margin-bottom: 30px;
+    text-align: center;
+}
+
+.providers-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 20px;
+    margin-bottom: 20px;
+    width: 120%;
+}
+
+.provider-logo {
+    background: var(--white);
+    padding: 20px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 400px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+    transition: all 0.3s ease;
+    border: 2px solid transparent;
+}
+
+.provider-logo:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+    border-color: var(--accent-color);
+}
+
+.provider-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.providers-note {
+    text-align: center;
+    color: var(--text-light);
+    font-size: 0.95rem;
+    font-style: italic;
+    margin-top: 20px;
 }
 
 /* ========== TESTIMONIALS SECTION ========== */
@@ -498,6 +859,84 @@ body {
 .appointments-content {
     display: block;
     margin-top: 40px;
+}
+
+/* ========== AVAILABILITY SECTION ========== */
+.availability-section {
+    background: var(--white);
+    padding: 40px;
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    margin-bottom: 40px;
+}
+
+.availability-section h3 {
+    color: var(--primary-color);
+    font-size: 1.5rem;
+    margin-bottom: 30px;
+    text-align: center;
+}
+
+.availability-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 20px;
+}
+
+.availability-item {
+    background: linear-gradient(135deg, var(--accent-color), #e8b866);
+    padding: 25px;
+    border-radius: 10px;
+    text-align: center;
+    box-shadow: 0 4px 15px rgba(212, 165, 116, 0.2);
+    transition: all 0.3s ease;
+    border: 2px solid transparent;
+    display: block;
+    text-decoration: none;
+    color: inherit;
+}
+
+.availability-item:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 8px 25px rgba(212, 165, 116, 0.4);
+    border-color: var(--primary-color);
+    cursor: pointer;
+}
+
+.availability-item.contact-for-availability {
+    background: linear-gradient(135deg, #e0e0e0, #f0f0f0);
+    color: var(--primary-color);
+}
+
+.availability-item.contact-for-availability:hover {
+    background: linear-gradient(135deg, #d0d0d0, #e8e8e8);
+    box-shadow: 0 8px 25px rgba(45, 90, 61, 0.3);
+    border-color: var(--accent-color);
+}
+
+.availability-item .day {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--primary-color);
+    margin-bottom: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.availability-item.contact-for-availability .day {
+    color: var(--primary-color);
+}
+
+.availability-item .time {
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--white);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.availability-item.contact-for-availability .time {
+    color: var(--primary-color);
+    font-style: italic;
 }
 
 .calendar-section,
@@ -958,13 +1397,38 @@ iframe {
         font-size: 2rem;
     }
 
+    .pricing-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .price-card.add-on-card {
+        grid-column: 1 / -1;
+    }
+
+    .home-visit-content {
+        grid-template-columns: 1fr;
+    }
+
     .services-grid {
         grid-template-columns: 1fr;
+    }
+
+    .availability-grid {
+        grid-template-columns: repeat(2, 1fr);
     }
 
     .about-content {
         grid-template-columns: 1fr;
         gap: 40px;
+    }
+
+    .insurance-content {
+        grid-template-columns: 1fr;
+        gap: 40px;
+    }
+
+    .providers-grid {
+        grid-template-columns: repeat(2, 1fr);
     }
 
     .appointments-content {
@@ -1062,6 +1526,38 @@ iframe {
         grid-template-columns: 1fr;
     }
 
+    .pricing-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .price-card {
+        padding: 25px;
+    }
+
+    .price-card .price {
+        font-size: 2rem;
+    }
+
+    .home-visit-content {
+        grid-template-columns: 1fr;
+    }
+
+    .home-visit-service {
+        padding: 20px;
+    }
+
+    .home-visit-note {
+        padding: 20px;
+    }
+
+    .availability-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .availability-item {
+        padding: 20px;
+    }
+
     .service-card {
         padding: 25px;
     }
@@ -1078,6 +1574,19 @@ iframe {
         width: 200px;
         height: 200px;
         font-size: 4rem;
+    }
+
+    .providers-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .insurance-details h3,
+    .insurance-providers h3 {
+        font-size: 1.5rem;
+    }
+
+    .benefit-item {
+        padding: 15px;
     }
 
     .whatsapp-btn {
