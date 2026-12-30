@@ -1,0 +1,19 @@
+{
+  "name": "eringlen-wellness-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ErinGlen Wellness backend foundation",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.2",
+    "@fastify/postgres": "^6.0.2",
+    "fastify": "^5.2.1"
+  }
+}
