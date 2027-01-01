@@ -80,6 +80,39 @@ docker compose logs --tail=80 db api
 
 `npm run migrate` is the only production schema migration entry point. Run it as a deliberate deployment step before starting code that depends on a new schema. It does not create seed clients. If you skip this step, the API can start but routes requiring unapplied schema changes will fail until migrations are applied.
 
+### Dockerized PostgreSQL migration and demo seed
+
+Apply all pending migrations against the Dockerized PostgreSQL service:
+
+```sh
+docker compose up -d db
+docker compose run --rm api npm run migrate
+```
+
+To create exactly 100 demo patients plus appointments, intake, consent, SOAP, invoice, payment, receipt, memo, upload and communication fixture rows, use a disposable test database and confirm its exact name before seeding:
+
+```sh
+docker compose run --rm \
+  -e ALLOW_DEMO_SEED=true \
+  -e DEMO_DATABASE_NAME=eringlen \
+  api npm run seed:demo
+```
+
+On Windows, the full disposable Docker setup can be run with:
+
+```powershell
+cd backend
+npm run docker:test-db
+```
+
+The wrapper creates a disposable `eringlen_test` database, generates a temporary 32-byte clinical key, applies migrations, and seeds the demo records. Add parameters if needed:
+
+```powershell
+npm run docker:test-db -- -PostgresDatabase eringlen_test -PostgresUser eringlen_test
+```
+
+The seed command refuses to run unless `ALLOW_DEMO_SEED=true`, `DEMO_DATABASE_NAME` matches `current_database()`, and `CLINICAL_DATA_ENCRYPTION_KEY` is a valid 32-byte Base64 key. It is intended only for disposable Docker test databases. Do not run it against production or a database containing real patient records.
+
 The API is bound to `127.0.0.1:${API_HOST_PORT:-3001}` on Ubuntu. Set `API_HOST_PORT=3001` in `.env` if that is the host port used by the Ubuntu Tunnel connector. PostgreSQL has no published host port and uses a persistent Docker volume.
 
 Verify locally (replace 3001 with your configured host port):

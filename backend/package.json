@@ -8,6 +8,8 @@
     "start": "node src/server.js",
     "start:memory": "node scripts/start-memory.js",
     "migrate": "node scripts/migrate.js",
+    "seed:demo": "node scripts/seed-demo.js",
+    "docker:test-db": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker-test-db.ps1",
     "provision-user": "node scripts/provision-user.js",
     "test": "node --test"
   },
