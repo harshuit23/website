@@ -146,8 +146,12 @@
             if (!selectedService) throw new Error('This service is not available.');
 
             durationSelect.replaceChildren(new Option('Select duration', ''));
-            for (const duration of selectedService.durationsMinutes) {
-                durationSelect.add(new Option(`${duration} minutes`, String(duration)));
+            for (const rate of selectedService.rates) {
+                const price = (rate.priceCents / 100).toFixed(2);
+                durationSelect.add(new Option(
+                    `${rate.durationMinutes} minutes · $${price} ${rate.currency}`,
+                    String(rate.durationMinutes)
+                ));
             }
             durationSelect.disabled = false;
         } catch (error) {

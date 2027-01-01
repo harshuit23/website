@@ -623,8 +623,8 @@ body{
 
     <!-- Success banner -->
     <div class="success-banner" id="successBanner">
-      <strong>✓ Invoice submitted successfully!</strong>
-      ErinGlenWellness has received this invoice. A PDF copy has been saved to Google Drive and emailed to eringlenrmt@gmail.com. A local copy has also been downloaded to this device.
+      <strong>✓ Invoice saved successfully!</strong>
+      This invoice is saved to the clinic system. Save a PDF copy or print it for your records.
     </div>
 
   </div><!-- /doc-body -->
@@ -652,15 +652,6 @@ body{
      SCRIPT
 ═════════════════════════════════════════════════════════ -->
 <script>
-/* ── ⚙ CONFIG ── */
-// IMPORTANT: Change '/exec' to '/usercurrentuser' to enable CORS
-// To deploy:
-// 1. Go to https://script.google.com
-// 2. Create new project, paste Invoice_GAS_Script.gs code
-// 3. Deploy → Web app → Execute as: You, Access: Anyone
-// 4. Copy deployment URL with /usercurrentuser endpoint
-const GAS_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRQmNS7PYbLw2z2os_XNGI91_m7NPCfyMUZfrjIhfWtrDvPKWl85gQxCAB-uhXHJsy/exec';
-
 /* ════════════════════
    RATE CARD
 ════════════════════ */
@@ -708,6 +699,9 @@ function addTreatmentRow(svcIdx=0, customSvc='', customMins='', customPrice=''){
   const id = rowCount;
   const r  = RATE_CARD[svcIdx];
   const isCustom = r && r.custom;
+  const escapeAttribute = value => String(value).replace(/[&<>"']/g, char => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[char]));
 
   const tr = document.createElement('tr');
   tr.id = 'row-'+id;
@@ -720,19 +714,19 @@ function addTreatmentRow(svcIdx=0, customSvc='', customMins='', customPrice=''){
              placeholder="Describe service"
              style="display:${isCustom?'block':'none'};margin-top:4px"
              oninput="updateRowAmt(${id})"
-             value="${customSvc}"/>
+             value="${escapeAttribute(customSvc)}"/>
     </td>
     <td class="col-dur">
       <input type="text" class="t-input right" id="dur-${id}"
              placeholder="—"
-             value="${r && !r.custom ? r.mins : customMins}"
+             value="${escapeAttribute(r && !r.custom ? r.mins : customMins)}"
              style="text-align:center"
              ${(!isCustom && svcIdx!==0) ? 'readonly':''} oninput="updateRowAmt(${id})"/>
     </td>
     <td class="col-price">
       <input type="number" class="t-input right" id="price-${id}"
              placeholder="0.00" min="0" step="0.01"
-             value="${(r && !r.custom && svcIdx!==0) ? r.price : (customPrice||'')}"
+             value="${escapeAttribute((r && !r.custom && svcIdx!==0) ? r.price : (customPrice||''))}"
              oninput="updateRowAmt(${id})"/>
     </td>
     <td class="col-amt">
@@ -891,6 +885,23 @@ function makePad(key, canvasId, wrapId, statusId, snapId){
   pads[key]={
     capture,
     get hasSig(){return hasSig;},
+    restore(dataUrl){
+      return new Promise((resolve,reject)=>{
+        const image=new Image();
+        image.onload=()=>{
+          const rect=canvas.getBoundingClientRect();
+          ctx.clearRect(0,0,rect.width,rect.height);
+          ctx.drawImage(image,0,0,rect.width,70);
+          hasSig=true;
+          snap.src=dataUrl;
+          wrap.classList.add('has-sig');
+          status.textContent='✓ Saved signature';
+          resolve();
+        };
+        image.onerror=()=>reject(new Error('Saved invoice signature could not be loaded.'));
+        image.src=dataUrl;
+      });
+    },
     clear(){
       const r=canvas.getBoundingClientRect();ctx.clearRect(0,0,r.width,r.height);
       hasSig=false;drawing=false;wrap.classList.remove('has-sig','active','err');
@@ -922,6 +933,7 @@ window.addEventListener('load',()=>{
    VALIDATION
 ════════════════════ */
 function validate(){
+  if(window.invoiceReadOnly)return true;
   const name=document.getElementById('patientName');
   const date=document.getElementById('invoiceDate');
   [name,date].forEach(el=>el.classList.remove('err'));
@@ -937,6 +949,10 @@ function validate(){
    FILE NAME
 ════════════════════ */
 function buildFileName(){
+  if(window.receiptNumber){
+    const safeReceipt=String(window.receiptNumber).replace(/[^a-zA-Z0-9._-]/g,'');
+    return `Receipt_${safeReceipt}.pdf`;
+  }
   const raw=document.getElementById('patientName').value.trim();
   const date=document.getElementById('invoiceDate').value.replace(/-/g,'');
   const inv=document.getElementById('invoiceNum').value.trim().replace(/[^a-zA-Z0-9\-]/g,'');
@@ -1076,64 +1092,8 @@ async function savePDF(){
    SUBMIT
 ════════════════════ */
 async function submitForm(){
-  if(!validate())return;
-
-  if(GAS_ENDPOINT==='YOUR_GOOGLE_APPS_SCRIPT_URL'){
-    showToast('⚠ Submit endpoint not configured — saving PDF locally instead','error',6000);
-    await savePDF(); return;
-  }
-
-  progShow('Submitting invoice…');
-  try{
-    progSet(10,'Generating PDF…');
-    const pdf=await generatePDF();
-    const b64=pdf.output('datauristring').split(',')[1];
-
-    progSet(55,'Sending…');
-    const payload={
-      patientName   : document.getElementById('patientName').value.trim(),
-      invoiceNum    : document.getElementById('invoiceNum').value.trim(),
-      invoiceDate   : document.getElementById('invoiceDate').value,
-      rmtName       : document.getElementById('rmtName').value.trim(),
-      total         : document.getElementById('totalVal').textContent,
-      subtotal      : document.getElementById('subtotalVal').textContent,
-      hst           : document.getElementById('hstVal').textContent,
-      amountPaid    : document.getElementById('amountPaidVal').textContent,
-      balanceDue    : document.getElementById('balanceDue').textContent,
-      paymentMethods: Array.from(document.querySelectorAll('[id^="payMethod-"]')).map(el=>({method:el.value, amount:document.getElementById('payAmount-'+el.id.split('-')[1]).value||'0.00'})).filter(item=>item.method),
-      summary       : buildSummary(),
-      fileName      : buildFileName(),
-      pdfBase64     : b64,
-    };
-
-    const response = await fetch(GAS_ENDPOINT,{
-      method:'POST',
-      headers:{'Content-Type':'application/json;charset=utf-8'},
-      body:JSON.stringify(payload),
-    });
-
-    if(!response.ok){
-      const errText = await response.text();
-      console.error('Server error:',response.status,errText);
-      throw new Error(`Server returned ${response.status}`);
-    }
-
-    const result = await response.json().catch(()=>({}));
-    console.log('✓ Server response:',result);
-
-    progSet(95,'Almost done…'); await new Promise(r=>setTimeout(r,300));
-    progSet(100,'Submitted!'); progHide();
-    pdf.save(buildFileName());
-
-    document.getElementById('successBanner').classList.add('show');
-    document.getElementById('successBanner').scrollIntoView({behavior:'smooth',block:'nearest'});
-    showToast('✓ Invoice submitted to ErinGlenWellness!','success',7000);
-
-  }catch(err){
-    progHide(); console.error(err);
-    showToast('⚠ Could not reach server — PDF saved locally','error',6000);
-    await savePDF();
-  }
+  if(window.submitClinicInvoice) return window.submitClinicInvoice();
+  showToast('Invoice API is still loading. Please try again.','error');
 }
 
 /* ════════════════════
@@ -1162,5 +1122,6 @@ function clearAll(){
   recalc();
 }
 </script>
+<script src="invoice-api.js?v=20261231-1"></script>
 </body>
 </html>

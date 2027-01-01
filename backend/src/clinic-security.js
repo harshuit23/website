@@ -35,6 +35,28 @@ export function createClinicSecurity(config) {
       const ciphertext = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
       return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]);
     },
+    encryptBytes(value) {
+      if (!config.clinicalDataEncryptionKey) throw new Error('Clinical data encryption is not configured');
+      const nonce = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', config.clinicalDataEncryptionKey, nonce);
+      const ciphertext = Buffer.concat([cipher.update(value), cipher.final()]);
+      return Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]);
+    },
+    decryptBytes(value) {
+      if (!config.clinicalDataEncryptionKey) throw new Error('Clinical data encryption is not configured');
+      const encrypted = Buffer.from(value);
+      if (encrypted.length < 29) throw new Error('Encrypted clinical file is invalid');
+      const decipher = createDecipheriv(
+        'aes-256-gcm',
+        config.clinicalDataEncryptionKey,
+        encrypted.subarray(0, 12)
+      );
+      decipher.setAuthTag(encrypted.subarray(12, 28));
+      return Buffer.concat([
+        decipher.update(encrypted.subarray(28)),
+        decipher.final()
+      ]);
+    },
     decrypt(value) {
       if (!config.clinicalDataEncryptionKey) throw new Error('Clinical data encryption is not configured');
       const encrypted = Buffer.from(value);

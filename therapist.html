@@ -43,6 +43,14 @@
               <h2>Schedule and appointments</h2>
               <p>Review appointment requests and upcoming or recently completed visits.</p>
               <div class="portal-heading"><h3>Appointments</h3><button id="refreshDashboard" class="secondary-button" type="button">Refresh</button></div>
+              <form id="appointmentFilterForm" class="appointment-filter">
+                <label>From date <input id="appointmentFromDate" name="fromDate" type="date"></label>
+                <label>To date <input id="appointmentToDate" name="toDate" type="date"></label>
+                <div class="portal-actions">
+                  <button type="submit" class="portal-button">Apply dates</button>
+                  <button id="clearAppointmentFilter" type="button" class="secondary-button">Clear</button>
+                </div>
+              </form>
               <div id="therapistAppointments"></div>
             </section>
             <section class="portal-card">
@@ -66,7 +74,6 @@
                 </label>
                 <button type="submit">Search client files</button>
               </form>
-              <div id="clientFileSearchResults" aria-live="polite"></div>
             </section>
             <section id="clientFilePanel" class="portal-card" hidden>
               <div class="portal-heading">
@@ -126,6 +133,9 @@
                 <div id="clientFileCommunications"></div>
               </section>
             </section>
+            <section class="portal-card" aria-label="Client search results">
+              <div id="clientFileSearchResults" aria-live="polite"></div>
+            </section>
           </section>
           <section class="workspace-view" data-workspace-view="treatment-note" hidden>
             <section class="portal-card">
@@ -151,6 +161,6 @@
       </div>
     </section>
   </main>
-  <script src="therapist.js?v=20261230-5"></script>
+  <script src="therapist.js?v=20270101-1"></script>
 </body>
 </html>

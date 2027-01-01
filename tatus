@@ -1,0 +1,1365 @@
+[1mdiff --git a/.env.example b/.env.example[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4db9c80[m
+[1m--- /dev/null[m
+[1m+++ b/.env.example[m
+[36m@@ -0,0 +1,13 @@[m
+[32m+[m[32mPOSTGRES_DB=eringlen[m
+[32m+[m[32mPOSTGRES_USER=eringlen[m
+[32m+[m[32m# Generate a long random value, e.g. openssl rand -hex 32[m
+[32m+[m[32mPOSTGRES_PASSWORD=replace-with-a-long-random-hex-value[m
+[32m+[m[32mAPI_HOST_PORT=3000[m
+[32m+[m[32mFRONTEND_ORIGIN=https://eringlenwellness.ca[m
+[32m+[m[32m# Optional future Google Calendar integration; keep credentials server-side.[m
+[32m+[m[32mGOOGLE_CLIENT_ID=[m
+[32m+[m[32mGOOGLE_CLIENT_SECRET=[m
+[32m+[m[32mGOOGLE_REDIRECT_URI=[m
+[32m+[m[32mGOOGLE_CALENDAR_ID=[m
+[32m+[m[32m# Required only when starting the optional Cloudflare Tunnel profile.[m
+[32m+[m[32mCLOUDFLARE_TUNNEL_TOKEN=[m
+[1mdiff --git a/.gitignore b/.gitignore[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4a5d373[m
+[1m--- /dev/null[m
+[1m+++ b/.gitignore[m
+[36m@@ -0,0 +1,5 @@[m
+[32m+[m[32m.env[m
+[32m+[m[32mbackend/.env[m
+[32m+[m[32mnode_modules/[m
+[32m+[m[32mbackend/node_modules/[m
+[32m+[m[32mnpm-debug.log*[m
+[1mdiff --git a/BACKEND_SETUP.md b/BACKEND_SETUP.md[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4a8d912[m
+[1m--- /dev/null[m
+[1m+++ b/BACKEND_SETUP.md[m
+[36m@@ -0,0 +1,112 @@[m
+[32m+[m[32m# ErinGlen Wellness backend — Milestone 1[m
+[32m+[m
+[32m+[m[32mThis milestone adds an independent Fastify service, PostgreSQL with persistent Docker storage, a read-only fictional demo endpoint, a database-aware health endpoint, and an optional Cloudflare Tunnel container. It does not change the existing Cloudflare Pages site or connect its forms to the API.[m
+[32m+[m
+[32m+[m[32m## Project structure[m
+[32m+[m
+[32m+[m[32m```text[m
+[32m+[m[32mbackend/[m
+[32m+[m[32m  Dockerfile[m
+[32m+[m[32m  package.json[m
+[32m+[m[32m  src/server.js[m
+[32m+[m[32m  test/server.test.js[m
+[32m+[m[32m  scripts/check-api.sh[m
+[32m+[m[32mcompose.yaml[m
+[32m+[m[32m.env.example[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32m## 1. Configure and start the backend on Ubuntu[m
+[32m+[m
+[32m+[m[32mRun these commands from the repository directory:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mcp .env.example .env[m
+[32m+[m[32mopenssl rand -hex 32[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mPut the generated value in `.env` as `POSTGRES_PASSWORD`. Keep `.env` private; it is ignored by Git. Leave `FRONTEND_ORIGIN` set to `https://eringlenwellness.ca`, unless the approved production site origin is different.[m
+[32m+[m
+[32m+[m[32mStart PostgreSQL and the API:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mdocker compose up -d --build db api[m
+[32m+[m[32mdocker compose ps[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mThe API is bound to `127.0.0.1:3000` on the Ubuntu host. PostgreSQL has no published host port and is reachable only from the API over Docker's private `database` network. Database files persist in the `postgres_data` Docker volume.[m
+[32m+[m
+[32m+[m[32mLocal verification:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mcurl -i http://127.0.0.1:3000/health[m
+[32m+[m[32mcurl -i -H 'Origin: https://eringlenwellness.ca' http://127.0.0.1:3000/api/v1/demo[m
+[32m+[m[32mcurl -i -H 'Origin: https://not-approved.example' http://127.0.0.1:3000/api/v1/demo[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mExpected: health returns HTTP 200 and `{"status":"ok","database":"connected"}`; demo returns HTTP 200 with fictional data; the unapproved Origin returns HTTP 403. `/health` is intentionally usable by container health checks without a browser Origin.[m
+[32m+[m
+[32m+[m[32m## 2. Configure Cloudflare Tunnel for `api.eringlenwellness.ca`[m
+[32m+[m
+[32m+[m[32m1. In Cloudflare Zero Trust, create a **remotely managed** tunnel for the Ubuntu host.[m
+[32m+[m[32m2. In the tunnel's **Public Hostnames** settings, add:[m
+[32m+[m[32m   - Subdomain: `api`[m
+[32m+[m[32m   - Domain: `eringlenwellness.ca`[m
+[32m+[m[32m   - Service type: `HTTP`[m
+[32m+[m[32m   - Service URL: `http://api:3000`[m
+[32m+[m[32m3. Copy the tunnel token into `CLOUDFLARE_TUNNEL_TOKEN` in the Ubuntu `.env`. Do not commit or share the token.[m
+[32m+[m[32m4. Start the optional tunnel container:[m
+[32m+[m
+[32m+[m[32m   ```sh[m
+[32m+[m[32m   docker compose --profile tunnel up -d cloudflared[m
+[32m+[m[32m   docker compose ps[m
+[32m+[m[32m   ```[m
+[32m+[m
+[32m+[m[32m`cloudflared` and the API share the Docker `edge` network; PostgreSQL is not attached to it. Do not create a public port-forward for PostgreSQL or the API. The API's host port binding is loopback-only for local verification.[m
+[32m+[m
+[32m+[m[32m## 3. Public connectivity check[m
+[32m+[m
+[32m+[m[32mFrom a machine with `curl`:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mAPI_BASE_URL=https://api.eringlenwellness.ca sh backend/scripts/check-api.sh[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mOr run the two requests individually:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mcurl -i -H 'Origin: https://eringlenwellness.ca' https://api.eringlenwellness.ca/health[m
+[32m+[m[32mcurl -i -H 'Origin: https://eringlenwellness.ca' https://api.eringlenwellness.ca/api/v1/demo[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mCheck the negative origin case too; it should return 403:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mcurl -i -H 'Origin: https://not-approved.example' https://api.eringlenwellness.ca/api/v1/demo[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32m## Origin policy and development data[m
+[32m+[m
+[32m+[m[32mBrowser API requests must have the exact `FRONTEND_ORIGIN`; CORS also advertises only that origin. This is a browser-origin policy, **not user authentication**: non-browser clients can forge an Origin header. The API currently exposes only health and read-only demo routes; do not add real client, appointment, or health-history data until authentication, authorization, input validation, rate limiting, privacy, retention, and audit controls are designed. Use fictional data for development.[m
+[32m+[m
+[32m+[m[32mGoogle Calendar environment placeholders (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_CALENDAR_ID`) are wired into the container configuration for a future integration. No Calendar credentials or integration behavior are included yet. Keep credentials server-side.[m
+[32m+[m
+[32m+[m[32m## Automated verification[m
+[32m+[m
+[32m+[m[32mWith Node.js 22+ and dependencies installed in `backend/`:[m
+[32m+[m
+[32m+[m[32m```sh[m
+[32m+[m[32mcd backend[m
+[32m+[m[32mnpm install[m
+[32m+[m[32mnpm test[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32mThe tests cover database health success/failure, allowed and rejected origins, and fictional demo output. They use a fake database and do not require PostgreSQL.[m
+[32m+[m
+[32m+[m[32m## Troubleshooting[m
+[32m+[m
+[32m+[m[32m- **Compose says `POSTGRES_PASSWORD` is missing:** create `.env` from `.env.example` and set a generated password.[m
+[32m+[m[32m- **Database/API is unhealthy:** run `docker compose logs --tail=100 db api`; confirm the database has completed its health check and the password is consistent.[m
+[32m+[m[32m- **Local port 3000 is occupied:** set `API_HOST_PORT` in `.env` to a free port, then recreate the API with `docker compose up -d --force-recreate api`.[m
+[32m+[m[32m- **API returns 403:** send the exact configured `FRONTEND_ORIGIN`; scheme, hostname, and port must all match.[m
+[32m+[m[32m- **Public hostname does not resolve or returns 502/1033:** confirm the tunnel is connected, the public hostname's service is `http://api:3000`, and `cloudflared` and `api` are healthy on the `edge` network. Check `docker compose logs --tail=100 cloudflared api`.[m
+[32m+[m[32m- **Need to stop services:** `docker compose --profile tunnel down` stops containers but preserves PostgreSQL data in its named volume. Do not use `docker compose down -v` unless you intentionally want to permanently delete that data.[m
+[1mdiff --git a/backend/.dockerignore b/backend/.dockerignore[m
+[1mnew file mode 100644[m
+[1mindex 0000000..0f1c876[m
+[1m--- /dev/null[m
+[1m+++ b/backend/.dockerignore[m
+[36m@@ -0,0 +1,4 @@[m
+[32m+[m[32mnode_modules[m
+[32m+[m[32mnpm-debug.log*[m
+[32m+[m[32m.env[m
+[32m+[m[32mtest[m
+[1mdiff --git a/backend/Dockerfile b/backend/Dockerfile[m
+[1mnew file mode 100644[m
+[1mindex 0000000..432fbc7[m
+[1m--- /dev/null[m
+[1m+++ b/backend/Dockerfile[m
+[36m@@ -0,0 +1,13 @@[m
+[32m+[m[32mFROM node:22-alpine[m
+[32m+[m
+[32m+[m[32mENV NODE_ENV=production[m
+[32m+[m[32mWORKDIR /app[m
+[32m+[m
+[32m+[m[32mCOPY package*.json ./[m
+[32m+[m[32mRUN npm ci --omit=dev[m
+[32m+[m
+[32m+[m[32mCOPY src ./src[m
+[32m+[m[32mEXPOSE 3000[m
+[32m+[m
+[32m+[m[32mUSER node[m
+[32m+[m[32mCMD ["node", "src/server.js"][m
+[1mdiff --git a/backend/package-lock.json b/backend/package-lock.json[m
+[1mnew file mode 100644[m
+[1mindex 0000000..a57c6eb[m
+[1m--- /dev/null[m
+[1m+++ b/backend/package-lock.json[m
+[36m@@ -0,0 +1,871 @@[m
+[32m+[m[32m{[m
+[32m+[m[32m  "name": "eringlen-wellness-api",[m
+[32m+[m[32m  "version": "1.0.0",[m
+[32m+[m[32m  "lockfileVersion": 3,[m
+[32m+[m[32m  "requires": true,[m
+[32m+[m[32m  "packages": {[m
+[32m+[m[32m    "": {[m
+[32m+[m[32m      "name": "eringlen-wellness-api",[m
+[32m+[m[32m      "version": "1.0.0",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@fastify/cors": "^10.0.2",[m
+[32m+[m[32m        "@fastify/postgres": "^6.0.2",[m
+[32m+[m[32m        "fastify": "^5.2.1"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=22"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/ajv-compiler": {[m
+[32m+[m[32m      "version": "4.0.9",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/ajv-compiler/-/ajv-compiler-4.0.9.tgz",[m
+[32m+[m[32m      "integrity": "sha512-r7l+tGli5qCwRda9RUxpm97PweKFAQQtSNjqSPaArN6Jhz0iEm1K1Gd+e07WeccEqZtR3UpYS3sQ4kA4U0UBrQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "ajv": "^8.12.0",[m
+[32m+[m[32m        "ajv-formats": "^3.0.1",[m
+[32m+[m[32m        "fast-uri": "^4.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/cors": {[m
+[32m+[m[32m      "version": "10.1.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/cors/-/cors-10.1.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-MZyBCBJtII60CU9Xme/iE4aEy8G7QpzGR8zkdXZkDFt7ElEMachbE61tfhAG/bvSaULlqlf0huMT12T7iqEmdQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "fastify-plugin": "^5.0.0",[m
+[32m+[m[32m        "mnemonist": "0.40.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/deepmerge": {[m
+[32m+[m[32m      "version": "3.2.4",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/deepmerge/-/deepmerge-3.2.4.tgz",[m
+[32m+[m[32m      "integrity": "sha512-kc8GQq5gX9RRhw0rov3DMrN8wS8yRlxJRdDzsYwwdBV/wazuVgc/1K7CKL90tlvu3RlHan6Y0R0aE3nJtBz2eQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/error": {[m
+[32m+[m[32m      "version": "4.3.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/error/-/error-4.3.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-mtIdc4R7HnUMOuUDQgnJkEF+Omr2p3JrSSJ44+RME/eAQ5TqdDy5MvXAjze/RyVHhJckuJKkXnMhKfPmFMKqyA==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/fast-json-stringify-compiler": {[m
+[32m+[m[32m      "version": "5.2.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/fast-json-stringify-compiler/-/fast-json-stringify-compiler-5.2.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-LPTVA0w4oPITWHAvox9NgI1rDSrjUnjxX6QN5MCb9FY+HqvDsUmgLucbj9eQakqC8lYwO7UgkDPHEQLJNl9vtg==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "fast-json-stringify": "^7.3.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/forwarded": {[m
+[32m+[m[32m      "version": "3.1.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/forwarded/-/forwarded-3.1.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-89WiRG+hW3VQSfCwg4Hb8b43PeyEX15K5+lEfsZ4EUth/FyOjS/lv8HsVuswUNXWiSnxMGNouE/fq/0w3VumHQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/merge-json-schemas": {[m
+[32m+[m[32m      "version": "0.2.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/merge-json-schemas/-/merge-json-schemas-0.2.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-d/gx9sRbUCVgGRGzma46wLcwiY8noTqO2Nmjg/vbTARxHRE5bdh5PIL8s97Lt1X7ScRWRW52eVYxwIoPwIdVUA==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "dequal": "^2.0.3"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/postgres": {[m
+[32m+[m[32m      "version": "6.1.3",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/postgres/-/postgres-6.1.3.tgz",[m
+[32m+[m[32m      "integrity": "sha512-OwKlLgD85xaB5StDPyfWRKQWAQG+ZgHuC7udJtKPnhK8zanDj61BOPyE6DS4r+pJcsTXIK6jALt9bAR5pu/vXg==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "fastify-plugin": "^6.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "peerDependencies": {[m
+[32m+[m[32m        "pg": ">=6.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/postgres/node_modules/fastify-plugin": {[m
+[32m+[m[32m      "version": "6.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fastify-plugin/-/fastify-plugin-6.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-4wW4RxSmvPXLrh5mgQEiu43qU3bw44N2ss4FTkTkQIbprUhE+/s43QX0j/ttcztdWK7PEkHqVthdc5GdEGDvjA==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@fastify/proxy-addr": {[m
+[32m+[m[32m      "version": "5.1.3",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@fastify/proxy-addr/-/proxy-addr-5.1.3.tgz",[m
+[32m+[m[32m      "integrity": "sha512-ptgIgB+abBNTs5lsKNvFaKMCauPaTOE6ZIjxJr3FxCLehmYQQKYGg4srwwNICR9QQlFrYw59jWAo+i9GalVCaw==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@fastify/forwarded": "^3.0.0",[m
+[32m+[m[32m        "ipaddr.js": "^2.1.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/@pinojs/redact": {[m
+[32m+[m[32m      "version": "0.4.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/@pinojs/redact/-/redact-0.4.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/abstract-logging": {[m
+[32m+[m[32m      "version": "2.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/abstract-logging/-/abstract-logging-2.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-2BjRTZxTPvheOvGbBslFSYOUkr+SjPtOnrLP33f+VIWLzezQpZcqVg7ja3L4dBXmzzgwT+a029jRx5PCi3JuiA==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/ajv": {[m
+[32m+[m[32m      "version": "8.21.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/ajv/-/ajv-8.21.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-Eyl0v5TPG03C86vR1zCZ0FWzVkgnLBKhjRcw9UgatB4nKgQtjdyJkfz2ZZtELcr8Mi/8hYgaHs8dDN5vRkwgTA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "fast-deep-equal": "^3.1.5",[m
+[32m+[m[32m        "fast-uri": "^3.0.1",[m
+[32m+[m[32m        "json-schema-traverse": "^1.0.0",[m
+[32m+[m[32m        "require-from-string": "^2.0.2"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "funding": {[m
+[32m+[m[32m        "type": "github",[m
+[32m+[m[32m        "url": "https://github.com/sponsors/epoberezkin"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/ajv-formats": {[m
+[32m+[m[32m      "version": "3.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/ajv-formats/-/ajv-formats-3.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "ajv": "^8.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "peerDependencies": {[m
+[32m+[m[32m        "ajv": "^8.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "peerDependenciesMeta": {[m
+[32m+[m[32m        "ajv": {[m
+[32m+[m[32m          "optional": true[m
+[32m+[m[32m        }[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/ajv/node_modules/fast-uri": {[m
+[32m+[m[32m      "version": "3.1.9",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.9.tgz",[m
+[32m+[m[32m      "integrity": "sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "BSD-3-Clause"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/atomic-sleep": {[m
+[32m+[m[32m      "version": "1.0.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/atomic-sleep/-/atomic-sleep-1.0.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-kNOjDqAh7px0XWNI+4QbzoiR/nTkHAWNud2uvnJquD1/x5a7EQZMJT0AczqK0Qn67oY/TTQ1LbUKajZpp3I9tQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=8.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/avvio": {[m
+[32m+[m[32m      "version": "9.3.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/avvio/-/avvio-9.3.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-QyTKW61/qlba+cUQBm/sT9X8lri4UdomqSDwCnrnj1IvLVDRRiXRkz4CgBRWB+/cmfC7SK5WQc8T1vSdGvaUcQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@fastify/error": "^4.0.0",[m
+[32m+[m[32m        "fastq": "^1.17.1"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/cookie": {[m
+[32m+[m[32m      "version": "2.0.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/cookie/-/cookie-2.0.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-SL0cVuEdETEp7pN0FuZb01toc3vnODEfVUCooxG1SJN0yIirh7JMb9X9bvfCFf0vzzbT68RdbKDHYTiWy7a7iw==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=22"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "funding": {[m
+[32m+[m[32m        "type": "opencollective",[m
+[32m+[m[32m        "url": "https://opencollective.com/express"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/dequal": {[m
+[32m+[m[32m      "version": "2.0.3",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/dequal/-/dequal-2.0.3.tgz",[m
+[32m+[m[32m      "integrity": "sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=6"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fast-decode-uri-component": {[m
+[32m+[m[32m      "version": "1.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fast-decode-uri-component/-/fast-decode-uri-component-1.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-WKgKWg5eUxvRZGwW8FvfbaH7AXSh2cL+3j5fMGzUMCxWBJ3dV3a7Wz8y2f/uQ0e3B6WmodD3oS54jTQ9HVTIIg==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fast-deep-equal": {[m
+[32m+[m[32m      "version": "3.1.5",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.5.tgz",[m
+[32m+[m[32m      "integrity": "sha512-FtbypQDYF6ec2oKHa0VSv9i/6OLyorn5YhL0q72e4VVu8Inec6UaCbRBhvEVluXXr6JO3Y/612ajh9VnS1N2wQ==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fast-json-stringify": {[m
+[32m+[m[32m      "version": "7.4.3",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fast-json-stringify/-/fast-json-stringify-7.4.3.tgz",[m
+[32m+[m[32m      "integrity": "sha512-yX9dJhijhjd8welmVG8WgvjRYq9uvuJ9+VfkXMuSNkbPVfUKsVfZmPzYsIQIoyKiTJGuo8pLoOH7J+Ji4uJi0A==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@fastify/merge-json-schemas": "^0.2.0",[m
+[32m+[m[32m        "ajv": "^8.12.0",[m
+[32m+[m[32m        "ajv-formats": "^3.0.1",[m
+[32m+[m[32m        "fast-uri": "^4.0.0",[m
+[32m+[m[32m        "json-schema-ref-resolver": "^3.0.0",[m
+[32m+[m[32m        "rfdc": "^1.2.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fast-querystring": {[m
+[32m+[m[32m      "version": "1.1.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fast-querystring/-/fast-querystring-1.1.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-g6KuKWmFXc0fID8WWH0jit4g0AGBoJhCkJMb1RmbsSEUNvQ+ZC8D6CUZ+GtF8nMzSPXnhiePyyqqipzNNEnHjg==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "fast-decode-uri-component": "^1.0.1"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fast-uri": {[m
+[32m+[m[32m      "version": "4.2.4",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fast-uri/-/fast-uri-4.2.4.tgz",[m
+[32m+[m[32m      "integrity": "sha512-ARrctoImibWG27hlPe0Gc93d6HwZBYipqd9QhnXyYzS101vKmqx2J/1R8kzhnnYTph0umtJqu9rqIuYtVDaAOg==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "BSD-3-Clause"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fastify": {[m
+[32m+[m[32m      "version": "5.12.10",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fastify/-/fastify-5.12.10.tgz",[m
+[32m+[m[32m      "integrity": "sha512-ieKIElsU4FcDj/7IQ9y3WivB9MKY7z5c7g3MkKysqb+kW2aG5cQ9SPTY8DD7sM8uqWq1/PidFT/6GczhUZaaMg==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@fastify/ajv-compiler": "^4.0.5",[m
+[32m+[m[32m        "@fastify/error": "^4.0.0",[m
+[32m+[m[32m        "@fastify/fast-json-stringify-compiler": "^5.0.0",[m
+[32m+[m[32m        "@fastify/proxy-addr": "^5.0.0",[m
+[32m+[m[32m        "abstract-logging": "^2.0.1",[m
+[32m+[m[32m        "avvio": "^9.0.0",[m
+[32m+[m[32m        "fast-json-stringify": "^7.0.0",[m
+[32m+[m[32m        "find-my-way": "^9.10.0",[m
+[32m+[m[32m        "light-my-request": "^6.0.0",[m
+[32m+[m[32m        "pino": "^9.14.0 || ^10.1.0",[m
+[32m+[m[32m        "process-warning": "^5.1.0",[m
+[32m+[m[32m        "rfdc": "^1.3.1",[m
+[32m+[m[32m        "secure-json-parse": "^4.0.0",[m
+[32m+[m[32m        "semver": "^7.6.0",[m
+[32m+[m[32m        "toad-cache": "^3.7.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fastify-plugin": {[m
+[32m+[m[32m      "version": "5.1.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fastify-plugin/-/fastify-plugin-5.1.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-FAIDA8eovSt5qcDgcBvDuX/v0Cjz0ohGhENZ/wpc3y+oZCY2afZ9Baqql3g/lC+OHRnciQol4ww7tuthOb9idw==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/fastq": {[m
+[32m+[m[32m      "version": "1.20.5",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/fastq/-/fastq-1.20.5.tgz",[m
+[32m+[m[32m      "integrity": "sha512-+dv5giXJKX0KDuv811PTv40wzmuwvan6gane0VJdtiThfHRFUzPIKp+Q9e1kT/oanUDCgj7ppIp8X2E2JWt8KQ==",[m
+[32m+[m[32m      "license": "ISC",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "reusify": "^1.0.4"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/find-my-way": {[m
+[32m+[m[32m      "version": "9.11.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/find-my-way/-/find-my-way-9.11.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-2MftcOVXCs5YII+tXUdSK706AB409+18hNDeQ40caMsruZKs4VEONIea5VykWaeU/0Ajvgzgk2HzlSo3ksBo2Q==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "fast-deep-equal": "^3.1.3",[m
+[32m+[m[32m        "fast-querystring": "^1.0.0",[m
+[32m+[m[32m        "safe-regex2": "^5.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=20"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/ipaddr.js": {[m
+[32m+[m[32m      "version": "2.5.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/ipaddr.js/-/ipaddr.js-2.5.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">= 10"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/json-schema-ref-resolver": {[m
+[32m+[m[32m      "version": "3.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/json-schema-ref-resolver/-/json-schema-ref-resolver-3.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-w+HwgljXpVwZ3IidoUR1qPZxSOQ+NRQWuVe6a5pe8XbHsNZE4UAwVPUvzZagn7yBKbJtt6UJnRFYbNTRPZI45Q==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "dequal": "^2.0.3"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/json-schema-traverse": {[m
+[32m+[m[32m      "version": "1.0.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-1.0.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/light-my-request": {[m
+[32m+[m[32m      "version": "6.8.4",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/light-my-request/-/light-my-request-6.8.4.tgz",[m
+[32m+[m[32m      "integrity": "sha512-As7TK6TLedSWqXyRhISJw2BHXYFsxI7CzmuX2nyJYsh3S7GRoVg/zXpAMbl4SY3Masq8wE/Y0n7a5SSpiNqFAQ==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "BSD-3-Clause",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@fastify/deepmerge": "^3.1.0",[m
+[32m+[m[32m        "cookie": "^2.0.0",[m
+[32m+[m[32m        "process-warning": "^5.0.0",[m
+[32m+[m[32m        "set-cookie-parser": "^4.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/mnemonist": {[m
+[32m+[m[32m      "version": "0.40.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/mnemonist/-/mnemonist-0.40.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-kdd8AFNig2AD5Rkih7EPCXhu/iMvwevQFX/uEiGhZyPZi7fHqOoF4V4kHLpCfysxXMgQ4B52kdPMCwARshKvEg==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "obliterator": "^2.0.4"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/obliterator": {[m
+[32m+[m[32m      "version": "2.0.5",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/obliterator/-/obliterator-2.0.5.tgz",[m
+[32m+[m[32m      "integrity": "sha512-42CPE9AhahZRsMNslczq0ctAEtqk8Eka26QofnqC346BZdHDySk3LWka23LI7ULIw11NmltpiLagIq8gBozxTw==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/on-exit-leak-free": {[m
+[32m+[m[32m      "version": "2.1.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/on-exit-leak-free/-/on-exit-leak-free-2.1.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-0eJJY6hXLGf1udHwfNftBqH+g73EU4B504nZeKpz1sYRKafAghwxEJunB2O7rDZkL4PGfsMVnTXZ2EjibbqcsA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=14.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg": {[m
+[32m+[m[32m      "version": "8.23.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg/-/pg-8.23.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "peer": true,[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "pg-connection-string": "^2.14.1",[m
+[32m+[m[32m        "pg-pool": "^3.14.0",[m
+[32m+[m[32m        "pg-protocol": "^1.16.1",[m
+[32m+[m[32m        "pg-types": "2.2.0",[m
+[32m+[m[32m        "pgpass": "1.0.5"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">= 16.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "optionalDependencies": {[m
+[32m+[m[32m        "pg-cloudflare": "^1.4.1"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "peerDependencies": {[m
+[32m+[m[32m        "pg-native": ">=3.0.1"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "peerDependenciesMeta": {[m
+[32m+[m[32m        "pg-native": {[m
+[32m+[m[32m          "optional": true[m
+[32m+[m[32m        }[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg-cloudflare": {[m
+[32m+[m[32m      "version": "1.4.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg-cloudflare/-/pg-cloudflare-1.4.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-6PQbsFWZcp9EmJEwy5cGQ2La+AMWpP46lgbb8X+U/XsHIUweYDNCpeuKck5RxL2MdVFi7krbbEi5nX4Zh7JhrQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "optional": true[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg-connection-string": {[m
+[32m+[m[32m      "version": "2.14.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg-connection-string/-/pg-connection-string-2.14.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-qR3kGNPBLpCNtz0evbKA0Y/MRFXwSSdT+pTJvYp/bXTcReZbvX1kzF0IyTc1QnxqF7AZbOeBhNL8R5mYQZV/MA==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg-int8": {[m
+[32m+[m[32m      "version": "1.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg-int8/-/pg-int8-1.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-WCtabS6t3c8SkpDBUlb1kjOs7l66xsGdKpIPZsg4wR+B3+u9UAum2odSsF9tnvxg80h4ZxLWMy4pRjOsFIqQpw==",[m
+[32m+[m[32m      "license": "ISC",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=4.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg-pool": {[m
+[32m+[m[32m      "version": "3.14.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg-pool/-/pg-pool-3.14.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-gKtPkFdQPU3DksooVLi9LsjZxrsBUZIpa+7aVx+LV5pNh0KzP4Zleud2po+ConrxbuXGBJ6Hfer6hdgpIBpBaw==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "peerDependencies": {[m
+[32m+[m[32m        "pg": ">=8.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg-protocol": {[m
+[32m+[m[32m      "version": "1.16.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg-protocol/-/pg-protocol-1.16.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-p9VOFMiHB/ZbJATetbg+99PxssTVSQRnyuPSQ67mN1+1KBOjZaZ83ZQzltnxPhJwSsC3nwVjJ10DVJlerbFzLg==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pg-types": {[m
+[32m+[m[32m      "version": "2.2.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pg-types/-/pg-types-2.2.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "pg-int8": "1.0.1",[m
+[32m+[m[32m        "postgres-array": "~2.0.0",[m
+[32m+[m[32m        "postgres-bytea": "~1.0.0",[m
+[32m+[m[32m        "postgres-date": "~1.0.4",[m
+[32m+[m[32m        "postgres-interval": "^1.1.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=4"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pgpass": {[m
+[32m+[m[32m      "version": "1.0.5",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pgpass/-/pgpass-1.0.5.tgz",[m
+[32m+[m[32m      "integrity": "sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "split2": "^4.1.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pino": {[m
+[32m+[m[32m      "version": "10.4.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pino/-/pino-10.4.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-bk1ZMTwG/Vymx+zPoa28MhNzucFvXJWp3csrSuxuHPSMeUettaCoQ5Jvg07mtC4JGNpcfTwz41oVCnNgBK9+vA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "@pinojs/redact": "^0.4.0",[m
+[32m+[m[32m        "atomic-sleep": "^1.0.0",[m
+[32m+[m[32m        "on-exit-leak-free": "^2.1.0",[m
+[32m+[m[32m        "pino-abstract-transport": "^3.0.0",[m
+[32m+[m[32m        "pino-std-serializers": "^7.0.0",[m
+[32m+[m[32m        "process-warning": "^5.0.0",[m
+[32m+[m[32m        "quick-format-unescaped": "^4.0.3",[m
+[32m+[m[32m        "real-require": "^1.0.0",[m
+[32m+[m[32m        "safe-stable-stringify": "^2.3.1",[m
+[32m+[m[32m        "sonic-boom": "^4.0.1",[m
+[32m+[m[32m        "thread-stream": "^4.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "bin": {[m
+[32m+[m[32m        "pino": "bin.js"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pino-abstract-transport": {[m
+[32m+[m[32m      "version": "3.0.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pino-abstract-transport/-/pino-abstract-transport-3.0.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-wlfUczU+n7Hy/Ha5j9a/gZNy7We5+cXp8YL+X+PG8S0KXxw7n/JXA3c46Y0zQznIJ83URJiwy7Lh56WLokNuxg==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "split2": "^4.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/pino-std-serializers": {[m
+[32m+[m[32m      "version": "7.1.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/pino-std-serializers/-/pino-std-serializers-7.1.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-BndPH67/JxGExRgiX1dX0w1FvZck5Wa4aal9198SrRhZjH3GxKQUKIBnYJTdj2HDN3UQAS06HlfcSbQj2OHmaw==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/postgres-array": {[m
+[32m+[m[32m      "version": "2.0.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/postgres-array/-/postgres-array-2.0.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=4"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/postgres-bytea": {[m
+[32m+[m[32m      "version": "1.0.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/postgres-bytea/-/postgres-bytea-1.0.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-5+5HqXnsZPE65IJZSMkZtURARZelel2oXUEO8rH83VS/hxH5vv1uHquPg5wZs8yMAfdv971IU+kcPUczi7NVBQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=0.10.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/postgres-date": {[m
+[32m+[m[32m      "version": "1.0.7",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/postgres-date/-/postgres-date-1.0.7.tgz",[m
+[32m+[m[32m      "integrity": "sha512-suDmjLVQg78nMK2UZ454hAG+OAW+HQPZ6n++TNDUX+L0+uUlLywnoxJKDou51Zm+zTCjrCl0Nq6J9C5hP9vK/Q==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=0.10.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/postgres-interval": {[m
+[32m+[m[32m      "version": "1.2.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/postgres-interval/-/postgres-interval-1.2.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "xtend": "^4.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=0.10.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/process-warning": {[m
+[32m+[m[32m      "version": "5.1.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/process-warning/-/process-warning-5.1.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-oCkNVj4OKnKEcocVBcDfiIugN1/cE6rgfT3nCtzeqZPA8+rIxMaQ0xXzIkGP8Gj2qUaP1UR7uhJ1VD8lUCpzCg==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/quick-format-unescaped": {[m
+[32m+[m[32m      "version": "4.0.4",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/quick-format-unescaped/-/quick-format-unescaped-4.0.4.tgz",[m
+[32m+[m[32m      "integrity": "sha512-tYC1Q1hgyRuHgloV/YXs2w15unPVh8qfu/qCTfhTYamaw7fyhumKa2yGpdSo87vY32rIclj+4fWYQXUMs9EHvg==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/real-require": {[m
+[32m+[m[32m      "version": "1.0.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/real-require/-/real-require-1.0.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-P4nbQYQfePJxRSmY+v/KINxVucm4NF3p3s7pJveMTtom52FR4YGltUQLB8idDXwDDWW+eYrWDFbuzUnjoWHF7g==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/require-from-string": {[m
+[32m+[m[32m      "version": "2.0.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/require-from-string/-/require-from-string-2.0.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=0.10.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/ret": {[m
+[32m+[m[32m      "version": "0.5.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/ret/-/ret-0.5.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-Z/nyvABwcRnRD2mMP7Kz6G1dFZZqX1mNErOnxF42OCQKE07b9k9hK9SQxHL3LFEZUdzQaLM4dId1E/E6Vm4WhA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=10"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/reusify": {[m
+[32m+[m[32m      "version": "1.1.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/reusify/-/reusify-1.1.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "iojs": ">=1.0.0",[m
+[32m+[m[32m        "node": ">=0.10.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/rfdc": {[m
+[32m+[m[32m      "version": "1.4.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/rfdc/-/rfdc-1.4.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-q1b3N5QkRUWUl7iyylaaj3kOpIT0N2i9MqIEQXP73GVsN9cw3fdx8X63cEmWhJGi2PPCF23Ijp7ktmd39rawIA==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/safe-regex2": {[m
+[32m+[m[32m      "version": "5.1.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/safe-regex2/-/safe-regex2-5.1.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-tAtCGFPPP02VroDVzp4daGi6bC7jWG+41D47GKf18FeH/ubvKQHT9VmhAkvtjNOmJwqtApzWeUpEhkyEYULvmw==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "ret": "~0.5.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "bin": {[m
+[32m+[m[32m        "safe-regex2": "bin/safe-regex2.js"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/safe-stable-stringify": {[m
+[32m+[m[32m      "version": "2.5.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/safe-stable-stringify/-/safe-stable-stringify-2.5.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-b3rppTKm9T+PsVCBEOUR46GWI7fdOs00VKZ1+9c1EWDaDMvjQc6tUwuFyIprgGgTcWoVHSKrU8H31ZHA2e0RHA==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=10"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/secure-json-parse": {[m
+[32m+[m[32m      "version": "4.1.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/secure-json-parse/-/secure-json-parse-4.1.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-lnd81MQEZKjhW/Gd2TQqdd4XP6QYNdDW/EP+I7nTrFHP9y2LmaGPIHk9xsnzcOiEr1c39c/e84xFgGviQKBTRw==",[m
+[32m+[m[32m      "funding": [[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "github",[m
+[32m+[m[32m          "url": "https://github.com/sponsors/fastify"[m
+[32m+[m[32m        },[m
+[32m+[m[32m        {[m
+[32m+[m[32m          "type": "opencollective",[m
+[32m+[m[32m          "url": "https://opencollective.com/fastify"[m
+[32m+[m[32m        }[m
+[32m+[m[32m      ],[m
+[32m+[m[32m      "license": "BSD-3-Clause"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/semver": {[m
+[32m+[m[32m      "version": "7.8.6",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",[m
+[32m+[m[32m      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",[m
+[32m+[m[32m      "license": "ISC",[m
+[32m+[m[32m      "bin": {[m
+[32m+[m[32m        "semver": "bin/semver.js"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=10"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/set-cookie-parser": {[m
+[32m+[m[32m      "version": "4.1.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/set-cookie-parser/-/set-cookie-parser-4.1.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-Dv451Ojnrp3T2akfqOlX2bAwMJRR76ZHGzg/M14/7N9s1/46yc+afuWkBf0X6Tm1mBxk9WnnojBmizuNHNS82g==",[m
+[32m+[m[32m      "license": "MIT"[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/sonic-boom": {[m
+[32m+[m[32m      "version": "4.2.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/sonic-boom/-/sonic-boom-4.2.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-w6AxtubXa2wTXAUsZMMWERrsIRAdrK0Sc+FUytWvYAhBJLyuI4llrMIC1DtlNSdI99EI86KZum2MMq3EAZlF9Q==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "atomic-sleep": "^1.0.0"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/split2": {[m
+[32m+[m[32m      "version": "4.2.0",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/split2/-/split2-4.2.0.tgz",[m
+[32m+[m[32m      "integrity": "sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==",[m
+[32m+[m[32m      "license": "ISC",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">= 10.x"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/thread-stream": {[m
+[32m+[m[32m      "version": "4.2.1",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/thread-stream/-/thread-stream-4.2.1.tgz",[m
+[32m+[m[32m      "integrity": "sha512-Stg6edJXC/6/xqGwSXwFokrUhChJ18amEjpKH89WrQQ0oVFDF+pUUcTpiwWhFUrE89Vf16FBOlwhaw+lescxMQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "dependencies": {[m
+[32m+[m[32m        "real-require": "^1.0.0"[m
+[32m+[m[32m      },[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=20"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/toad-cache": {[m
+[32m+[m[32m      "version": "3.7.4",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/toad-cache/-/toad-cache-3.7.4.tgz",[m
+[32m+[m[32m      "integrity": "sha512-m1TdR/rvT7kgGJZhspNtXdsdYk0fddFpJJFlG5s+UkPFo6lkLoZ3YLOaovPYjq1R75NP5JfeTlSHaOsE09peCg==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=20"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    },[m
+[32m+[m[32m    "node_modules/xtend": {[m
+[32m+[m[32m      "version": "4.0.2",[m
+[32m+[m[32m      "resolved": "https://registry.npmjs.org/xtend/-/xtend-4.0.2.tgz",[m
+[32m+[m[32m      "integrity": "sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==",[m
+[32m+[m[32m      "license": "MIT",[m
+[32m+[m[32m      "engines": {[m
+[32m+[m[32m        "node": ">=0.4"[m
+[32m+[m[32m      }[m
+[32m+[m[32m    }[m
+[32m+[m[32m  }[m
+[32m+[m[32m}[m
+[1mdiff --git a/backend/package.json b/backend/package.json[m
+[1mnew file mode 100644[m
+[1mindex 0000000..09cb109[m
+[1m--- /dev/null[m
+[1m+++ b/backend/package.json[m
+[36m@@ -0,0 +1,19 @@[m
+[32m+[m[32m{[m
+[32m+[m[32m  "name": "eringlen-wellness-api",[m
+[32m+[m[32m  "version": "1.0.0",[m
+[32m+[m[32m  "private": true,[m
+[32m+[m[32m  "description": "ErinGlen Wellness backend foundation",[m
+[32m+[m[32m  "type": "module",[m
+[32m+[m[32m  "scripts": {[m
+[32m+[m[32m    "start": "node src/server.js",[m
+[32m+[m[32m    "test": "node --test"[m
+[32m+[m[32m  },[m
+[32m+[m[32m  "engines": {[m
+[32m+[m[32m    "node": ">=22"[m
+[32m+[m[32m  },[m
+[32m+[m[32m  "dependencies": {[m
+[32m+[m[32m    "@fastify/cors": "^10.0.2",[m
+[32m+[m[32m    "@fastify/postgres": "^6.0.2",[m
+[32m+[m[32m    "fastify": "^5.2.1"[m
+[32m+[m[32m  }[m
+[32m+[m[32m}[m
+[1mdiff --git a/backend/scripts/check-api.sh b/backend/scripts/check-api.sh[m
+[1mnew file mode 100644[m
+[1mindex 0000000..6cc8752[m
+[1m--- /dev/null[m
+[1m+++ b/backend/scripts/check-api.sh[m
+[36m@@ -0,0 +1,25 @@[m
+[32m+[m[32m#!/usr/bin/env sh[m
+[32m+[m[32mset -eu[m
+[32m+[m
+[32m+[m[32mAPI_BASE_URL="${API_BASE_URL:-https://api.eringlenwellness.ca}"[m
+[32m+[m[32mFRONTEND_ORIGIN="${FRONTEND_ORIGIN:-https://eringlenwellness.ca}"[m
+[32m+[m
+[32m+[m[32mprintf 'Checking health endpoint at %s/health\n' "$API_BASE_URL"[m
+[32m+[m[32mcurl --fail --silent --show-error \[m
+[32m+[m[32m  -H "Origin: $FRONTEND_ORIGIN" \[m
+[32m+[m[32m  "$API_BASE_URL/health"[m
+[32m+[m[32mprintf '\nChecking demo API origin policy at %s/api/v1/demo\n' "$API_BASE_URL"[m
+[32m+[m[32mcurl --fail --silent --show-error \[m
+[32m+[m[32m  -H "Origin: $FRONTEND_ORIGIN" \[m
+[32m+[m[32m  "$API_BASE_URL/api/v1/demo"[m
+[32m+[m[32mprintf '\n'[m
+[32m+[m
+[32m+[m[32mprintf 'Checking rejection of an unapproved Origin\n'[m
+[32m+[m[32mstatus="$(curl --silent --output /dev/null --write-out '%{http_code}' \[m
+[32m+[m[32m  -H 'Origin: https://not-approved.example' \[m
+[32m+[m[32m  "$API_BASE_URL/api/v1/demo")"[m
+[32m+[m[32mif [ "$status" != "403" ]; then[m
+[32m+[m[32m  printf 'Expected HTTP 403 for unapproved Origin; received HTTP %s\n' "$status" >&2[m
+[32m+[m[32m  exit 1[m
+[32m+[m[32mfi[m
+[32m+[m[32mprintf 'Unapproved Origin correctly rejected (HTTP 403)\n'[m
+[1mdiff --git a/backend/src/server.js b/backend/src/server.js[m
+[1mnew file mode 100644[m
+[1mindex 0000000..65f1e49[m
+[1m--- /dev/null[m
+[1m+++ b/backend/src/server.js[m
+[36m@@ -0,0 +1,88 @@[m
+[32m+[m[32mimport Fastify from 'fastify';[m
+[32m+[m[32mimport cors from '@fastify/cors';[m
+[32m+[m[32mimport postgres from '@fastify/postgres';[m
+[32m+[m[32mimport { pathToFileURL } from 'node:url';[m
+[32m+[m
+[32m+[m[32mexport function loadConfig(env = process.env) {[m
+[32m+[m[32m  const frontendOrigin = env.FRONTEND_ORIGIN || 'https://eringlenwellness.ca';[m
+[32m+[m[32m  let parsedOrigin;[m
+[32m+[m
+[32m+[m[32m  try {[m
+[32m+[m[32m    parsedOrigin = new URL(frontendOrigin);[m
+[32m+[m[32m  } catch {[m
+[32m+[m[32m    throw new Error('FRONTEND_ORIGIN must be a valid origin URL.');[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  if (parsedOrigin.origin !== frontendOrigin || parsedOrigin.protocol !== 'https:') {[m
+[32m+[m[32m    throw new Error('FRONTEND_ORIGIN must be an HTTPS origin without a path.');[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  return {[m
+[32m+[m[32m    frontendOrigin,[m
+[32m+[m[32m    databaseUrl: env.DATABASE_URL || 'postgres://eringlen:eringlen@localhost:5432/eringlen',[m
+[32m+[m[32m    host: env.HOST || '0.0.0.0',[m
+[32m+[m[32m    port: Number(env.PORT || 3000)[m
+[32m+[m[32m  };[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mexport async function buildApp({ config = loadConfig(), database } = {}) {[m
+[32m+[m[32m  const app = Fastify({ logger: true });[m
+[32m+[m
+[32m+[m[32m  await app.register(cors, {[m
+[32m+[m[32m    origin: config.frontendOrigin,[m
+[32m+[m[32m    methods: ['GET', 'OPTIONS'][m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  if (database) {[m
+[32m+[m[32m    app.decorate('pg', database);[m
+[32m+[m[32m  } else {[m
+[32m+[m[32m    await app.register(postgres, { connectionString: config.databaseUrl });[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  app.addHook('onRequest', async (request, reply) => {[m
+[32m+[m[32m    if (!request.url.startsWith('/api/')) return;[m
+[32m+[m
+[32m+[m[32m    if (request.headers.origin !== config.frontendOrigin) {[m
+[32m+[m[32m      return reply.code(403).send({ error: 'Origin not allowed' });[m
+[32m+[m[32m    }[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  app.get('/health', async (_request, reply) => {[m
+[32m+[m[32m    try {[m
+[32m+[m[32m      await app.pg.query('SELECT 1');[m
+[32m+[m[32m      return { status: 'ok', database: 'connected' };[m
+[32m+[m[32m    } catch (error) {[m
+[32m+[m[32m      app.log.error({ err: error }, 'Database health check failed');[m
+[32m+[m[32m      return reply.code(503).send({ status: 'error', database: 'unavailable' });[m
+[32m+[m[32m    }[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  app.get('/api/v1/demo', async () => ({[m
+[32m+[m[32m    demo: true,[m
+[32m+[m[32m    services: ['Swedish Massage', 'Deep Tissue Massage', 'Hot Stone Therapy'],[m
+[32m+[m[32m    example: {[m
+[32m+[m[32m      name: 'Alex Example',[m
+[32m+[m[32m      email: 'alex@example.invalid',[m
+[32m+[m[32m      appointmentDate: '2030-01-15T10:00:00-05:00'[m
+[32m+[m[32m    }[m
+[32m+[m[32m  }));[m
+[32m+[m
+[32m+[m[32m  return app;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32masync function start() {[m
+[32m+[m[32m  const config = loadConfig();[m
+[32m+[m[32m  const app = await buildApp({ config });[m
+[32m+[m
+[32m+[m[32m  try {[m
+[32m+[m[32m    await app.listen({ host: config.host, port: config.port });[m
+[32m+[m[32m  } catch (error) {[m
+[32m+[m[32m    app.log.error(error);[m
+[32m+[m[32m    await app.close();[m
+[32m+[m[32m    process.exitCode = 1;[m
+[32m+[m[32m  }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mif (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {[m
+[32m+[m[32m  await start();[m
+[32m+[m[32m}[m
+[1mdiff --git a/backend/test/server.test.js b/backend/test/server.test.js[m
+[1mnew file mode 100644[m
+[1mindex 0000000..147bc0e[m
+[1m--- /dev/null[m
+[1m+++ b/backend/test/server.test.js[m
+[36m@@ -0,0 +1,77 @@[m
+[32m+[m[32mimport assert from 'node:assert/strict';[m
+[32m+[m[32mimport test from 'node:test';[m
+[32m+[m[32mimport { buildApp, loadConfig } from '../src/server.js';[m
+[32m+[m
+[32m+[m[32mconst frontendOrigin = 'https://eringlenwellness.ca';[m
+[32m+[m
+[32m+[m[32mfunction createTestApp(database = { query: async () => ({ rows: [{ '?column?': 1 }] }) }) {[m
+[32m+[m[32m  return buildApp({ config: { frontendOrigin }, database });[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mtest('health endpoint confirms database connectivity', async () => {[m
+[32m+[m[32m  const app = await createTestApp();[m
+[32m+[m
+[32m+[m[32m  try {[m
+[32m+[m[32m    const response = await app.inject({ method: 'GET', url: '/health' });[m
+[32m+[m[32m    assert.equal(response.statusCode, 200);[m
+[32m+[m[32m    assert.deepEqual(response.json(), { status: 'ok', database: 'connected' });[m
+[32m+[m[32m  } finally {[m
+[32m+[m[32m    await app.close();[m
+[32m+[m[32m  }[m
+[32m+[m[32m});[m
+[32m+[m
+[32m+[m[32mtest('health endpoint reports unavailable database without leaking details', async () => {[m
+[32m+[m[32m  const app = await createTestApp({[m
+[32m+[m[32m    query: async () => {[m
+[32m+[m[32m      throw new Error('internal connection detail');[m
+[32m+[m[32m    }[m
+[32m+[m[32m  });[m
+[32m+[m
+[32m+[m[32m  try {[m
+[32m+[m[32m    const response = await app.inject({ method: 'GET', url: '/health' });[m
+[32m+[m[32m    assert.equal(response.statusCode, 503);[m
+[32m+[m[32m    assert.deepEqual(response.json(), { status: 'error', database: 'unavailable' });[m
+[32m+[m[32m    assert.equal(response.body.includes('internal connection detail'), false);[m
+[32m+[m[32m  } finally {[m
+[32m+[m[32m    await app.close();[m
+[32m+[m[32m  }[m
+[32m+[m[32m});[m
+[32m+[m
+[32m+[m[32mtest('demo API is available only to the approved frontend origin', async () => {[m
+[32m+[m[32m  const app = await createTestApp();[m
+[32m+[m
+[32m+[m[32m  try {[m
+[32m+[m[32m    const allowed = await app.inject({[m
+[32m+[m[32m      method: 'GET',[m
+[32m+[m[32m      url: '/api/v1/demo',[m
+[32m+[m[32m      headers: { origin: frontendOrigin }[m
+[32m+[m[32m    });[m
+[32m+[m[32m    assert.equal(allowed.statusCode, 200);[m
+[32m+[m[32m    assert.equal(allowed.headers['access-control-allow-origin'], frontendOrigin);[m
+[32m+[m[32m    assert.equal(allowed.json().demo, true);[m
+[32m+[m[32m    assert.equal(allowed.json().example.email, 'alex@example.invalid');[m
+[32m+[m
+[32m+[m[32m    for (const origin of ['https://unapproved.example', undefined]) {[m
+[32m+[m[32m      const headers = origin ? { origin } : {};[m
+[32m+[m[32m      const rejected = await app.inject({[m
+[32m+[m[32m        method: 'GET',[m
+[32m+[m[32m        url: '/api/v1/demo',[m
+[32m+[m[32m        headers[m
+[32m+[m[32m      });[m
+[32m+[m[32m      assert.equal(rejected.statusCode, 403);[m
+[32m+[m[32m    }[m
+[32m+[m[32m  } finally {[m
+[32m+[m[32m    await app.close();[m
+[32m+[m[32m  }[m
+[32m+[m[32m});[m
+[32m+[m
+[32m+[m[32mtest('configuration rejects origins with a path or insecure protocol', async () => {[m
+[32m+[m[32m  assert.throws([m
+[32m+[m[32m    () => loadConfig({ FRONTEND_ORIGIN: 'http://eringlenwellness.ca' }),[m
+[32m+[m[32m    /HTTPS origin/[m
+[32m+[m[32m  );[m
+[32m+[m[32m  assert.throws([m
+[32m+[m[32m    () => loadConfig({ FRONTEND_ORIGIN: 'https://eringlenwellness.ca/path' }),[m
+[32m+[m[32m    /HTTPS origin/[m
+[32m+[m[32m  );[m
+[32m+[m[32m});[m
+[1mdiff --git a/compose.yaml b/compose.yaml[m
+[1mnew file mode 100644[m
+[1mindex 0000000..604702a[m
+[1m--- /dev/null[m
+[1m+++ b/compose.yaml[m
+[36m@@ -0,0 +1,72 @@[m
+[32m+[m[32mservices:[m
+[32m+[m[32m  db:[m
+[32m+[m[32m    image: postgres:17-alpine[m
+[32m+[m[32m    restart: unless-stopped[m
+[32m+[m[32m    environment:[m
+[32m+[m[32m      POSTGRES_DB: ${POSTGRES_DB:-eringlen}[m
+[32m+[m[32m      POSTGRES_USER: ${POSTGRES_USER:-eringlen}[m
+[32m+[m[32m      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}[m
+[32m+[m[32m    volumes:[m
+[32m+[m[32m      - postgres_data:/var/lib/postgresql/data[m
+[32m+[m[32m    networks:[m
+[32m+[m[32m      - database[m
+[32m+[m[32m    healthcheck:[m
+[32m+[m[32m      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""][m
+[32m+[m[32m      interval: 10s[m
+[32m+[m[32m      timeout: 5s[m
+[32m+[m[32m      retries: 5[m
+[32m+[m[32m      start_period: 10s[m
+[32m+[m
+[32m+[m[32m  api:[m
+[32m+[m[32m    build:[m
+[32m+[m[32m      context: ./backend[m
+[32m+[m[32m    restart: unless-stopped[m
+[32m+[m[32m    environment:[m
+[32m+[m[32m      NODE_ENV: production[m
+[32m+[m[32m      HOST: 0.0.0.0[m
+[32m+[m[32m      PORT: 3000[m
+[32m+[m[32m      DATABASE_URL: postgres://${POSTGRES_USER:-eringlen}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-eringlen}[m
+[32m+[m[32m      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-https://eringlenwellness.ca}[m
+[32m+[m[32m      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}[m
+[32m+[m[32m      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}[m
+[32m+[m[32m      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}[m
+[32m+[m[32m      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:-}[m
+[32m+[m[32m    depends_on:[m
+[32m+[m[32m      db:[m
+[32m+[m[32m        condition: service_healthy[m
+[32m+[m[32m    ports:[m
+[32m+[m[32m      - "127.0.0.1:${API_HOST_PORT:-3000}:3000"[m
+[32m+[m[32m    networks:[m
+[32m+[m[32m      - database[m
+[32m+[m[32m      - edge[m
+[32m+[m[32m    healthcheck:[m
+[32m+[m[32m      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"][m
+[32m+[m[32m      interval: 30s[m
+[32m+[m[32m      timeout: 5s[m
+[32m+[m[32m      retries: 3[m
+[32m+[m[32m      start_period: 10s[m
+[32m+[m
+[32m+[m[32m  cloudflared:[m
+[32m+[m[32m    image: cloudflare/cloudflared:latest[m
+[32m+[m[32m    restart: unless-stopped[m
+[32m+[m[32m    profiles:[m
+[32m+[m[32m      - tunnel[m
+[32m+[m[32m    command:[m
+[32m+[m[32m      - tunnel[m
+[32m+[m[32m      - --no-autoupdate[m
+[32m+[m[32m      - run[m
+[32m+[m[32m      - --token[m
+[32m+[m[32m      - ${CLOUDFLARE_TUNNEL_TOKEN:-}[m
+[32m+[m[32m    depends_on:[m
+[32m+[m[32m      api:[m
+[32m+[m[32m        condition: service_healthy[m
+[32m+[m[32m    networks:[m
+[32m+[m[32m      - edge[m
+[32m+[m
+[32m+[m[32mvolumes:[m
+[32m+[m[32m  postgres_data:[m
+[32m+[m
+[32m+[m[32mnetworks:[m
+[32m+[m[32m  database:[m
+[32m+[m[32m    internal: true[m
+[32m+[m[32m  edge:[m

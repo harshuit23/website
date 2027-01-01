@@ -336,7 +336,6 @@ input[type=checkbox],input[type=radio]{
   gap:0 20px;
   margin-bottom:14px;
 }
-.checklist-col{}
 .chk-section-head{
   font-size:10px;
   font-weight:700;
@@ -1154,10 +1153,30 @@ input[type=checkbox],input[type=radio]{
 <!-- ═══════════════════════════════════════════════════════════════════
      SCRIPTS
 ════════════════════════════════════════════════════════════════════ -->
-<script>
+<script type="text/plain" id="legacyHealthIntakeScript">
 /* ── CONFIG ── */
-const GAS_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyKkSYohPOh6skAyrvM5JSwq_z8KAwRVyRWX0BMEFtTlFvvn9jYXcZT0TgV-x3Ju1Ufdg/exec'; // Paste your deployed Web App URL here
-const CLINIC_NAME     = 'ErinGlenWellness';
+const INTAKE_API = location.hostname === 'localhost'
+  ? 'http://localhost:3000'
+  : location.hostname === '127.0.0.1'
+    ? 'http://127.0.0.1:3000'
+    : 'https://api.eringlenwellness.ca';
+const appointmentId = new URLSearchParams(location.search).get('appointmentId');
+let intakeSessionReady = false;
+
+async function intakeApi(path, options={}){
+  const response = await fetch(`${INTAKE_API}${path}`, {
+    ...options,
+    credentials:'include',
+    headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}
+  });
+  const data = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
+  if(!response.ok){
+    const error = new Error(data?.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
 
 /* ── TOAST ── */
 function toast(msg, dur=3000){
@@ -1194,140 +1213,45 @@ document.querySelectorAll('.area-zone').forEach(zone => {
     const rect   = this.getBoundingClientRect();
     const svgRect= svg.getBoundingClientRect();
     // use zone x/y from viewBox attributes
-    const vx = parseFloat(this.getAttribute('x'));
-    const vy = parseFloat(this.getAttribute('y'));
-    const vw = parseFloat(this.getAttribute('width'));
+    /* ════════════════════════════════
+       SUBMIT HEALTH INTAKE
+    ════════════════════════════════ */
     const vh = parseFloat(this.getAttribute('height'));
     const cx = vx + vw/2;
     const cy = vy + vh/2;
-
     // Toggle
     const existing = marksG.querySelector(`[data-mark="${CSS.escape(area)}"]`);
     if(existing){ existing.remove(); markedMap[svgId].delete(area); }
+      if(!appointmentId || !intakeSessionReady){ toast('⚠ Open this form from your signed-in patient portal'); return; }
     else {
       const g = document.createElementNS('http://www.w3.org/2000/svg','text');
-      g.setAttribute('x', cx);
-      g.setAttribute('y', cy + 5);
-      g.setAttribute('text-anchor','middle');
-      g.setAttribute('class','x-mark');
-      g.setAttribute('data-mark', area);
-      g.textContent='✕';
+      const submitButton = document.querySelector('.btn-submit');
+      submitButton.disabled = true;
+      showProgress('Preparing health intake…');
       marksG.appendChild(g);
-      markedMap[svgId].add(area);
     }
-    updateMarkedAreas();
-  });
-});
-
-function updateMarkedAreas(){
-  const all = [];
-  Object.entries(markedMap).forEach(([id,set])=>{ set.forEach(a=>all.push(a)); });
-  document.getElementById('markedAreas').value = all.join(', ');
-}
-
-function clearAllMarks(){
-  document.querySelectorAll('[id^="marks_"]').forEach(g=>{ while(g.firstChild)g.removeChild(g.firstChild); });
-  Object.keys(markedMap).forEach(k=>markedMap[k]=new Set());
-  document.getElementById('markedAreas').value='';
-}
-
-/* ════════════════════════════════
-   SIGNATURE PAD
-════════════════════════════════ */
-const canvas   = document.getElementById('sigCanvas');
-const sigBox   = document.getElementById('sigPadBox');
-const ctx      = canvas.getContext('2d');
-const statusEl = document.getElementById('sigStatus');
-const printImg = document.getElementById('sigPrintImg');
-let drawing=false, lastX=0, lastY=0, hasMark=false;
-
-function resizeCanvas(){
-  const dpr  = window.devicePixelRatio||1;
-  const rect = canvas.getBoundingClientRect();
+        const pdf = await generatePDFBlob();
+        const pdfBase64 = pdf.output('datauristring').split(',')[1];
+        const answers = collectData();
+        setProgress(55, 'Saving securely to the clinic…');
+        const result = await intakeApi(
+          `/api/v1/patient/appointments/${encodeURIComponent(appointmentId)}/health-intake`,
+          {method:'POST',body:JSON.stringify({answers,pdfBase64})}
+        );
+        setProgress(90, 'Preparing your copy…');
+        pdf.save(`HealthHistory_${name.replace(/[^a-zA-Z0-9_-]/g,'_')}.pdf`);
   const snap = hasMark ? canvas.toDataURL():null;
   canvas.width  = Math.round(rect.width *dpr);
-  canvas.height = Math.round(rect.height*dpr);
-  ctx.setTransform(dpr,0,0,dpr,0,0);
-  applyStyle();
-  if(snap){ const i=new Image(); i.onload=()=>ctx.drawImage(i,0,0,rect.width,rect.height); i.src=snap; }
+        toast(`✓ Health intake submitted (version ${result.formVersion}). A PDF copy was downloaded.`, 6000);
 }
 function applyStyle(){ ctx.strokeStyle='#1c2b3a'; ctx.lineWidth=2; ctx.lineCap='round'; ctx.lineJoin='round'; }
 function getPos(e){ const r=canvas.getBoundingClientRect(),s=e.touches?e.touches[0]:e; return{x:s.clientX-r.left,y:s.clientY-r.top}; }
-
-function startDraw(e){
-  e.preventDefault(); drawing=true;
+        console.error('Health intake submission failed:', err);
+        toast(`⚠ ${err.message} · Use Save PDF to keep a local copy`, 6000);
+      } finally {
+        submitButton.disabled = false;
   const p=getPos(e); [lastX,lastY]=[p.x,p.y];
   ctx.beginPath(); ctx.arc(p.x,p.y,.8,0,Math.PI*2); ctx.fillStyle='#1c2b3a'; ctx.fill();
-  applyStyle(); hasMark=true; sigBox.classList.add('has-sig');
-}
-function draw(e){
-  if(!drawing)return; e.preventDefault();
-  const p=getPos(e);
-  ctx.beginPath(); ctx.moveTo(lastX,lastY); ctx.lineTo(p.x,p.y); ctx.stroke();
-  [lastX,lastY]=[p.x,p.y];
-}
-function stopDraw(){ if(!drawing)return; drawing=false; captureSnapshot(); }
-function captureSnapshot(){ if(hasMark){ printImg.src=canvas.toDataURL('image/png'); statusEl.textContent='✓ Signature ready'; } }
-function clearSig(){ const r=canvas.getBoundingClientRect(); ctx.clearRect(0,0,r.width,r.height); hasMark=false; drawing=false; sigBox.classList.remove('has-sig'); printImg.src=''; statusEl.textContent=''; }
-
-canvas.addEventListener('mousedown', startDraw);
-canvas.addEventListener('mousemove', draw);
-canvas.addEventListener('mouseup',   stopDraw);
-canvas.addEventListener('mouseleave',stopDraw);
-canvas.addEventListener('touchstart',startDraw,{passive:false});
-canvas.addEventListener('touchmove', draw,     {passive:false});
-canvas.addEventListener('touchend',  stopDraw);
-
-function beforePrintHandler(){ if(hasMark) printImg.src=canvas.toDataURL('image/png'); }
-window.addEventListener('beforeprint',beforePrintHandler);
-if(window.matchMedia){ const m=window.matchMedia('print'); m.addEventListener('change',e=>{if(e.matches)beforePrintHandler();}); }
-window.addEventListener('load',  resizeCanvas);
-window.addEventListener('resize',()=>{ clearTimeout(window._rt); window._rt=setTimeout(resizeCanvas,120); });
-
-/* ════════════════════════════════
-   CLEAR ALL FIELDS
-════════════════════════════════ */
-function clearAllFields(){
-  if(!confirm('Clear all fields? This cannot be undone.'))return;
-  document.querySelectorAll('input[type=text],input[type=email],input[type=tel],input[type=date],textarea').forEach(el=>el.value='');
-  document.querySelectorAll('input[type=checkbox],input[type=radio]').forEach(el=>el.checked=false);
-  clearSig(); clearAllMarks();
-}
-
-/* ════════════════════════════════
-   COLLECT FORM DATA
-════════════════════════════════ */
-function collectData(){
-  const d={};
-  // text/date/email/tel
-  document.querySelectorAll('input[type=text],input[type=email],input[type=tel],input[type=date],textarea').forEach(el=>{
-    if(el.id && el.id!=='markedAreas') d[el.id]=el.value;
-  });
-  d.markedAreas = document.getElementById('markedAreas').value;
-  // radios
-  document.querySelectorAll('input[type=radio]:checked').forEach(el=>{ d[el.name]=el.value; });
-  // checkboxes
-  document.querySelectorAll('input[type=checkbox]').forEach(el=>{ d[el.id]=el.checked; });
-  // select elements
-  document.querySelectorAll('select').forEach(el=>{ if(el.id) d[el.id]=el.value; });
-  // signature
-  d.signature = hasMark ? canvas.toDataURL('image/png') : '';
-  return d;
-}
-
-/* ════════════════════════════════
-   GENERATE PDF (html2canvas + jsPDF)
-════════════════════════════════ */
-async function generatePDFBlob(){
-  // Ensure sig snapshot
-  if(hasMark) beforePrintHandler();
-
-  // Temporarily hide interactive elements, show print areas
-  const sigPad      = document.getElementById('sigPadBox');
-  const sigControls = document.querySelector('.sig-controls');
-  const sigPrint    = document.getElementById('sigPrintArea');
-  const toolbar     = document.querySelector('.toolbar');
-  const configNote  = document.getElementById('configNote');
   const pageBreak   = document.querySelector('.page-break-marker');
 
   // Store original placeholder attributes to restore later
@@ -1564,7 +1488,7 @@ function buildSummary(d){
 }
 
 /* ── auto-fill today's date ── */
-window.addEventListener('load',()=>{
+window.addEventListener('load',async()=>{
   const t=new Date();
   const pad=n=>String(n).padStart(2,'0');
   document.getElementById('signDate').value=`${t.getFullYear()}-${pad(t.getMonth()+1)}-${pad(t.getDate())}`;
@@ -1578,7 +1502,71 @@ window.addEventListener('load',()=>{
       secondaryInsSection.style.display = this.checked ? 'block' : 'none';
     });
   }
+
+  const submitButton = document.querySelector('.btn-submit');
+  submitButton.disabled = true;
+  try {
+    if(!appointmentId) throw new Error('Open this health intake from your patient portal.');
+    const {user} = await intakeApi('/api/v1/auth/me');
+    if(user.role !== 'patient') throw new Error('Sign in with your patient account to complete this form.');
+    await populateAccountAndIntake(user);
+    intakeSessionReady = true;
+    submitButton.disabled = false;
+  } catch(error) {
+    toast(`⚠ ${error.message}`, 6000);
+  }
 });
+
+async function populateAccountAndIntake(user){
+  const fullName = document.getElementById('fullName');
+  const email = document.getElementById('email');
+  fullName.value = user.displayName || '';
+  email.value = user.email || '';
+  fullName.readOnly = true;
+  email.readOnly = true;
+  if(user.phone) document.getElementById('phoneCell').value = user.phone;
+  try {
+    const {intake} = await intakeApi(`/api/v1/patient/appointments/${encodeURIComponent(appointmentId)}/intake`);
+    const answers = intake.answers || {};
+    for(const [key,value] of Object.entries(answers)){
+      const field = document.getElementById(key);
+      if(field){
+        if(field.type === 'checkbox') field.checked = Boolean(value);
+        else if(field.type !== 'radio') field.value = value ?? '';
+      }
+      if(typeof value === 'string'){
+        document.querySelectorAll(`input[type="radio"][name="${CSS.escape(key)}"]`).forEach(radio=>{
+          radio.checked = radio.value === value;
+        });
+      }
+    }
+    fullName.value = user.displayName || '';
+    email.value = user.email || '';
+    document.getElementById('secondaryInsSection').style.display =
+      document.getElementById('hasSecondaryIns').checked ? 'block' : 'none';
+    if(answers.signature) await restoreSignature(answers.signature);
+  } catch(error) {
+    if(error.status !== 404) throw error;
+  }
+}
+
+function restoreSignature(dataUrl){
+  return new Promise((resolve,reject)=>{
+    const image = new Image();
+    image.onload = ()=>{
+      const rect = canvas.getBoundingClientRect();
+      ctx.clearRect(0,0,rect.width,rect.height);
+      ctx.drawImage(image,0,0,rect.width,rect.height);
+      hasMark = true;
+      sigBox.classList.add('has-sig');
+      captureSnapshot();
+      resolve();
+    };
+    image.onerror = reject;
+    image.src = dataUrl;
+  });
+}
 </script>
+<script src="health-intake.js?v=20270101-2"></script>
 </body>
 </html>

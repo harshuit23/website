@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildApp, generateSlots, loadConfig } from '../src/server.js';
+import { buildApp, generateSlots, loadConfig, runStartupDatabaseTasks } from '../src/server.js';
 
 const frontendOrigin = 'https://eringlenwellness.ca';
 const staffApiToken = 'test-only-staff-token-with-enough-length';
@@ -10,8 +10,34 @@ class FakeDatabase {
     this.failHealth = failHealth;
     this.appointments = [];
     this.services = [
-      { id: 'swedish-massage', name: 'Swedish Massage', durationsMinutes: [20, 30, 60, 90], bufferMinutes: 15 },
-      { id: 'deep-tissue-massage', name: 'Deep Tissue Massage', durationsMinutes: [20, 30, 60, 90], bufferMinutes: 15 }
+      {
+        id: 'swedish-massage', name: 'Swedish / Deep Tissue',
+        durationsMinutes: [20, 30, 45, 60, 90], bufferMinutes: 15,
+        rates: [20, 30, 45, 60, 90].map((durationMinutes, index) => ({
+          durationMinutes, priceCents: [5000, 7000, 9000, 10800, 15000][index], currency: 'CAD'
+        }))
+      },
+      {
+        id: 'lymphatic-drainage-massage', name: 'Lymphatic Drainage Massage',
+        durationsMinutes: [20, 45, 60, 90], bufferMinutes: 15,
+        rates: [20, 45, 60, 90].map((durationMinutes, index) => ({
+          durationMinutes, priceCents: [5000, 12000, 15000, 20000][index], currency: 'CAD'
+        }))
+      },
+      {
+        id: 'hot-stone-therapy', name: 'Hot Stone Therapy',
+        durationsMinutes: [60, 90], bufferMinutes: 15,
+        rates: [60, 90].map((durationMinutes, index) => ({
+          durationMinutes, priceCents: [13800, 19500][index], currency: 'CAD'
+        }))
+      },
+      {
+        id: 'cupping-therapy', name: 'Cupping Therapy',
+        durationsMinutes: [60, 90], bufferMinutes: 15,
+        rates: [60, 90].map((durationMinutes, index) => ({
+          durationMinutes, priceCents: [12800, 18000][index], currency: 'CAD'
+        }))
+      }
     ];
   }
 
@@ -22,7 +48,7 @@ class FakeDatabase {
     }
 
     if (sql.includes('FROM services')) {
-      if (sql.includes('WHERE id = $1')) {
+      if (sql.includes('WHERE s.id = $1') || sql.includes('WHERE id = $1')) {
         return { rows: this.services.filter(service => service.id === params[0]) };
       }
       return { rows: this.services };
@@ -455,7 +481,7 @@ test('slot generation excludes past and overlapping appointments', () => {
   assert.deepEqual(slots.map(slot => slot.time), ['11:00']);
 });
 
-test('configuration validates frontend origin and port', () => {
+test('configuration validates frontend origin and port', async () => {
   assert.throws(
     () => loadConfig({ FRONTEND_ORIGIN: 'http://eringlenwellness.ca' }),
     /HTTPS, except for localhost/
@@ -476,12 +502,48 @@ test('configuration validates frontend origin and port', () => {
     DATABASE_MODE: 'pglite',
     FRONTEND_ORIGIN: 'http://localhost:8000',
     HOST: '127.0.0.1',
-    DEV_SEED_USERS: 'true'
+    DEV_SEED_USERS: 'true',
+    ENABLE_CLINICAL_FEATURES: 'true',
+    CLINICAL_DATA_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64')
   }).databaseMode, 'pglite');
   assert.throws(
     () => loadConfig({ NODE_ENV: 'development', DATABASE_MODE: 'pglite', DEV_SEED_USERS: 'true' }),
+    /TEST_MODE and DEV_SEED_USERS are allowed only/
+  );
+  const productionConfig = loadConfig({
+    NODE_ENV: 'production',
+    FRONTEND_ORIGIN: 'https://eringlenwellness.ca',
+    DATABASE_MODE: 'postgres',
+    DATABASE_URL: 'postgres://clinic:fictional@localhost:5432/clinic'
+  });
+  assert.equal(productionConfig.runMigrationsAtStartup, false);
+  assert.equal(productionConfig.seedDevelopmentUsers, false);
+  let productionStartupSqlCalls = 0;
+  await runStartupDatabaseTasks({
+    pg: { query: async () => { productionStartupSqlCalls += 1; } },
+    clinicSecurity: { encrypt: () => { throw new Error('Production startup must not seed clients.'); } },
+    log: { info: () => {} }
+  }, productionConfig);
+  assert.equal(productionStartupSqlCalls, 0);
+  assert.throws(
+    () => loadConfig({
+      NODE_ENV: 'production',
+      FRONTEND_ORIGIN: 'https://eringlenwellness.ca',
+      DATABASE_MODE: 'postgres',
+      TEST_MODE: 'true'
+    }),
     /PGlite bound to localhost/
   );
+  const testModeConfig = loadConfig({
+    NODE_ENV: 'development',
+    DATABASE_MODE: 'pglite',
+    FRONTEND_ORIGIN: 'http://localhost:8080',
+    HOST: '127.0.0.1',
+    TEST_MODE: 'true',
+    ENABLE_CLINICAL_FEATURES: 'true',
+    CLINICAL_DATA_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64')
+  });
+  assert.equal(testModeConfig.seedDevelopmentUsers, true);
   assert.throws(
     () => loadConfig({ NODE_ENV: 'production', DATABASE_MODE: 'pglite' }),
     /local development only/

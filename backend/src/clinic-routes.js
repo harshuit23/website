@@ -1,9 +1,24 @@
-import { randomUUID } from 'node:crypto';
-import PDFDocument from 'pdfkit';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { hashToken, newToken } from './clinic-security.js';
 
 const SESSION_COOKIE = 'eringlen_session';
 const SESSION_DAYS = 7;
+const uuidParams = {
+  type: 'object',
+  required: ['id'],
+  properties: { id: { type: 'string', format: 'uuid' } }
+};
+const textArray = {
+  type: 'array',
+  maxItems: 50,
+  items: { type: 'string', maxLength: 1000 }
+};
+
+export function requirePatient(app, config) {
+  return requireRole(app, ['patient'], config);
+}
 
 export async function registerClinicRoutes(app, config, security) {
   app.decorateRequest('clinicUser', null);
@@ -191,6 +206,8 @@ export async function registerClinicRoutes(app, config, security) {
                 to_char(a.start_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS "startAt",
                 a.time_zone AS "timeZone",
                 EXISTS (SELECT 1 FROM patient_intake_records i WHERE i.appointment_id = a.id) AS "intakeComplete",
+                EXISTS (SELECT 1 FROM patient_intake_records i
+                  WHERE i.appointment_id = a.id AND i.pdf_storage_key IS NOT NULL) AS "intakePdfAvailable",
                 EXISTS (SELECT 1 FROM treatment_consents c WHERE c.appointment_id = a.id) AS "consentComplete"
          FROM appointments a JOIN services s ON s.id = a.service_id
          WHERE a.patient_user_id = $1
@@ -201,6 +218,243 @@ export async function registerClinicRoutes(app, config, security) {
     } catch (error) {
       request.log.error({ err: error }, 'Patient appointment list could not be loaded');
       return reply.code(503).send({ error: 'Appointments are temporarily unavailable' });
+    }
+  });
+
+  app.get('/api/v1/patient/appointments/:id/intake', {
+    preHandler: requireRole(app, ['patient'], config),
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    try {
+      const { rows } = await app.pg.query(
+        `SELECT id, form_version AS "formVersion",
+                payload_schema_version AS "schemaVersion", submitted_at AS "submittedAt",
+                encrypted_payload AS payload, pdf_storage_key AS "pdfStorageKey"
+         FROM patient_intake_records
+         WHERE appointment_id = $1 AND patient_user_id = $2
+         ORDER BY form_version DESC LIMIT 1`,
+        [request.params.id, request.clinicUser.id]
+      );
+      if (!rows.length) return reply.code(404).send({ error: 'Health intake not found' });
+      await audit(app.pg, request.clinicUser.id, 'patient.intake.read', 'intake', rows[0].id);
+      return {
+        intake: {
+          id: rows[0].id,
+          formVersion: rows[0].formVersion,
+          schemaVersion: rows[0].schemaVersion,
+          submittedAt: rows[0].submittedAt,
+          pdfAvailable: Boolean(rows[0].pdfStorageKey),
+          ...security.decrypt(rows[0].payload)
+        }
+      };
+    } catch (error) {
+      request.log.error({ err: error }, 'Patient health intake could not be loaded');
+      return reply.code(503).send({ error: 'Health intake is temporarily unavailable' });
+    }
+  });
+
+  app.post('/api/v1/patient/appointments/:id/health-intake', {
+    preHandler: requireRole(app, ['patient'], config),
+    bodyLimit: 12 * 1024 * 1024,
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    let submittedAnswers;
+    let pdf;
+
+    if (request.isMultipart()) {
+      const answersParts = [];
+      for await (const part of request.parts()) {
+        if (part.type === 'file') {
+          if (part.fieldname !== 'pdf' || part.mimetype !== 'application/pdf') {
+            return reply.code(400).send({ error: 'Only one application/pdf file is accepted' });
+          }
+          pdf = await part.toBuffer();
+        } else if (part.fieldname === 'answers') {
+          answersParts.push(typeof part.value === 'string'
+            ? part.value
+            : (await part.toBuffer()).toString('utf8'));
+        }
+      }
+      if (answersParts.length !== 1) {
+        return reply.code(400).send({ error: 'Submit one JSON answers field' });
+      }
+      try {
+        submittedAnswers = JSON.parse(answersParts[0]);
+      } catch {
+        return reply.code(400).send({ error: 'The answers field must contain valid JSON' });
+      }
+    } else {
+      submittedAnswers = request.body?.answers;
+      if (typeof request.body?.pdfBase64 === 'string') {
+        pdf = Buffer.from(request.body.pdfBase64, 'base64');
+      }
+    }
+
+    if (!submittedAnswers || typeof submittedAnswers !== 'object' || Array.isArray(submittedAnswers)) {
+      return reply.code(400).send({ error: 'Structured intake answers are required' });
+    }
+    if (Object.keys(submittedAnswers).length > 250) {
+      return reply.code(400).send({ error: 'Too many intake fields were submitted' });
+    }
+    if (typeof submittedAnswers.signature !== 'string'
+      || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(submittedAnswers.signature)) {
+      return reply.code(400).send({ error: 'Sign the health intake before submitting it' });
+    }
+    if (!submittedAnswers.fullName?.trim()
+      || submittedAnswers.fullName.trim() !== request.clinicUser.displayName
+      || submittedAnswers.email?.trim().toLowerCase() !== request.clinicUser.email.toLowerCase()) {
+      return reply.code(400).send({ error: 'The intake name and email must match your patient account' });
+    }
+    if (!pdf || pdf.length < 16 || pdf.length > 6 * 1024 * 1024
+      || !pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+      return reply.code(400).send({ error: 'The generated PDF is invalid or exceeds the 6 MB limit' });
+    }
+
+    const idempotencyHeader = request.headers['idempotency-key'];
+    if (idempotencyHeader && !/^[-A-Za-z0-9]{16,128}$/.test(String(idempotencyHeader))) {
+      return reply.code(400).send({ error: 'Idempotency-Key must contain 16 to 128 letters, numbers, or hyphens' });
+    }
+
+    const keyHash = idempotencyHeader
+      ? createHash('sha256').update(`${request.clinicUser.id}:${request.params.id}:${idempotencyHeader}`).digest('hex')
+      : null;
+
+    if (keyHash) {
+      const replay = await app.pg.query(
+        `SELECT intake_id AS "intakeId", status, response_body AS "responseBody"
+         FROM patient_intake_idempotency_keys
+         WHERE key_hash = $1 AND patient_user_id = $2 AND appointment_id = $3
+           AND expires_at > now()`,
+        [keyHash, request.clinicUser.id, request.params.id]
+      );
+      if (replay.rows.length) {
+        return reply.code(replay.rows[0].status).send(replay.rows[0].responseBody);
+      }
+    }
+
+    const client = await app.pg.connect();
+    let filePath;
+    let transactionStarted = false;
+    let clientReleased = false;
+    try {
+      await client.query('BEGIN');
+      transactionStarted = true;
+      const appointment = await client.query(
+        `SELECT id, status FROM appointments
+         WHERE id = $1 AND patient_user_id = $2 FOR UPDATE`,
+        [request.params.id, request.clinicUser.id]
+      );
+      if (!appointment.rows.length || !['pending', 'confirmed', 'completed'].includes(appointment.rows[0].status)) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return reply.code(404).send({ error: 'An eligible appointment was not found' });
+      }
+
+      const latest = await client.query(
+        `SELECT id, form_version AS "formVersion" FROM patient_intake_records
+         WHERE appointment_id = $1 ORDER BY form_version DESC LIMIT 1`,
+        [request.params.id]
+      );
+      const formVersion = (latest.rows[0]?.formVersion || 0) + 1;
+      const intakeId = randomUUID();
+      const storageKey = `patients/${request.clinicUser.id}/intake/${intakeId}.pdf.enc`;
+      const storageRoot = config.patientDocumentStorage || config.clinicalFilesPath;
+      const { mkdir: mkdirDirectory } = await import('node:fs/promises');
+      const { patientDocumentPath } = await import('./patient-document-storage.js');
+      const documentPath = patientDocumentPath(storageRoot, request.clinicUser.id, intakeId);
+      await mkdirDirectory(documentPath.intakeDirectory, { recursive: true, mode: 0o700 });
+      filePath = documentPath.filePath;
+      await writeFile(filePath, security.encryptBytes(pdf), { flag: 'wx', mode: 0o600 });
+
+      const signedAt = new Date();
+      const answers = {
+        ...submittedAnswers,
+        fullName: request.clinicUser.displayName,
+        email: request.clinicUser.email
+      };
+      const document = { schemaVersion: 2, answers, signedAt: signedAt.toISOString() };
+      const pdfHash = createHash('sha256').update(pdf).digest('hex');
+      await client.query(
+        `INSERT INTO patient_intake_records
+         (id, patient_user_id, appointment_id, form_version, payload_schema_version,
+          encrypted_payload, pdf_storage_key, pdf_sha256, supersedes_id, consent_version, signed_at, idempotency_key_hash)
+         VALUES ($1, $2, $3, $4, 2, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          intakeId, request.clinicUser.id, request.params.id, formVersion,
+          security.encrypt(document), storageKey, pdfHash,
+          latest.rows[0]?.id || null, '1.0', signedAt, keyHash
+        ]
+      );
+
+      await persistNormalizedIntake(client, request.clinicUser, request.params.id, intakeId, answers, signedAt);
+      await client.query(
+        `INSERT INTO patient_documents
+         (id, patient_user_id, intake_id, appointment_id, document_type, mime_type,
+          storage_key, file_size, sha256, status)
+         VALUES ($1, $2, $3, $4, 'health_intake_pdf', 'application/pdf', $5, $6, $7, 'stored')`,
+        [randomUUID(), request.clinicUser.id, intakeId, request.params.id, storageKey, pdf.length, pdfHash]
+      );
+
+      if (keyHash) {
+        await client.query(
+          `INSERT INTO patient_intake_idempotency_keys
+           (key_hash, patient_user_id, appointment_id, intake_id, status, response_body, expires_at)
+           VALUES ($1, $2, $3, $4, 201, $5, now() + interval '24 hours')
+           ON CONFLICT (key_hash) DO NOTHING`,
+          [keyHash, request.clinicUser.id, request.params.id, intakeId,
+            { intakeId, formVersion, idempotent: true }]
+        );
+      }
+
+      await audit(client, request.clinicUser.id, 'patient.intake.submit', 'intake', intakeId);
+      await client.query('COMMIT');
+      transactionStarted = false;
+      client.release();
+      clientReleased = true;
+      const notificationStatus = await notifyTherapists(
+        app, 'A patient submitted an intake form that is ready for therapist review.'
+      );
+      const responseBody = { intakeId, formVersion, notificationStatus };
+      if (keyHash) {
+        await app.pg.query(
+          `UPDATE patient_intake_idempotency_keys SET response_body = $2
+           WHERE key_hash = $1 AND intake_id = $3`,
+          [keyHash, responseBody, intakeId]
+        );
+      }
+      return reply.code(201).send(responseBody);
+    } catch (error) {
+      if (transactionStarted) await rollback(client, request.log);
+      if (filePath) await unlink(filePath).catch(() => {});
+      request.log.error({ err: error }, 'Patient health intake could not be saved');
+      return reply.code(503).send({ error: 'Health intake submission is temporarily unavailable' });
+    } finally {
+      if (!clientReleased) client.release();
+    }
+  });
+
+  app.get('/api/v1/patient/appointments/:id/intake.pdf', {
+    preHandler: requireRole(app, ['patient'], config),
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    try {
+      const { rows } = await app.pg.query(
+        `SELECT id, form_version AS "formVersion", pdf_storage_key AS "storageKey",
+          pdf_sha256 AS "pdfSha256"
+         FROM patient_intake_records
+         WHERE appointment_id = $1 AND patient_user_id = $2
+         ORDER BY form_version DESC LIMIT 1`,
+        [request.params.id, request.clinicUser.id]
+      );
+      if (!rows.length || !rows[0].storageKey) return reply.code(404).send({ error: 'Health intake PDF not found' });
+      const pdf = await readClinicalPdf(config, security, rows[0].storageKey, rows[0].pdfSha256);
+      await audit(app.pg, request.clinicUser.id, 'patient.intake.pdf.download', 'intake', rows[0].id);
+      reply.header('Content-Type', 'application/pdf');
+      reply.header('Content-Disposition', `attachment; filename="HealthHistory_${rows[0].formVersion}.pdf"`);
+      return reply.send(pdf);
+    } catch (error) {
+      request.log.error({ err: error }, 'Patient health intake PDF could not be loaded');
+      return reply.code(503).send({ error: 'Health intake PDF is temporarily unavailable' });
     }
   });
 
@@ -307,8 +561,22 @@ export async function registerClinicRoutes(app, config, security) {
   });
 
   app.get('/api/v1/therapist/dashboard', {
-    preHandler: requireRole(app, ['therapist', 'admin'], config)
+    preHandler: requireRole(app, ['therapist', 'admin'], config),
+    schema: {
+      querystring: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          fromDate: { type: 'string', format: 'date' },
+          toDate: { type: 'string', format: 'date' }
+        }
+      }
+    }
   }, async (request, reply) => {
+    const { fromDate, toDate } = request.query;
+    if (fromDate && toDate && fromDate > toDate) {
+      return reply.code(400).send({ error: 'From date must be on or before to date' });
+    }
     try {
       const { rows } = await app.pg.query(
         `SELECT a.id, a.client_name AS "patientName", a.client_email AS "patientEmail",
@@ -318,10 +586,19 @@ export async function registerClinicRoutes(app, config, security) {
                 a.patient_user_id AS "patientUserId",
                 EXISTS (SELECT 1 FROM patient_intake_records i WHERE i.appointment_id = a.id) AS "intakeComplete",
                 EXISTS (SELECT 1 FROM treatment_consents c WHERE c.appointment_id = a.id) AS "consentComplete",
-                EXISTS (SELECT 1 FROM soap_notes n WHERE n.appointment_id = a.id) AS "noteExists"
+                EXISTS (SELECT 1 FROM soap_notes n WHERE n.appointment_id = a.id) AS "noteExists",
+                i.status AS "invoiceStatus"
          FROM appointments a JOIN services s ON s.id = a.service_id
-         WHERE a.start_at >= now() - interval '90 days'
-         ORDER BY a.start_at LIMIT 200`
+         LEFT JOIN clinic_invoices i ON i.appointment_id = a.id
+         WHERE ($1::date IS NULL OR a.start_at >= $1::date)
+           AND ($2::date IS NULL OR a.start_at < $2::date + interval '1 day')
+           AND ($1::date IS NOT NULL OR a.start_at >= now() - interval '90 days')
+         ORDER BY (a.status = 'pending') DESC,
+                  (a.start_at >= now()) DESC,
+                  CASE WHEN a.start_at >= now() THEN a.start_at END ASC,
+                  a.start_at DESC
+         LIMIT 200`,
+        [fromDate || null, toDate || null]
       );
       await audit(app.pg, request.clinicUser.id, 'therapist.dashboard.read', 'appointment', null);
       return { appointments: rows };
@@ -336,14 +613,13 @@ export async function registerClinicRoutes(app, config, security) {
     schema: {
       querystring: {
         type: 'object',
-        required: ['search'],
         additionalProperties: false,
-        properties: { search: { type: 'string', minLength: 2, maxLength: 100 } }
+        properties: { search: { type: 'string', maxLength: 100 } }
       }
     }
   }, async (request, reply) => {
-    const search = request.query.search.trim();
-    if (search.length < 2) {
+    const search = request.query.search?.trim() || '';
+    if (search && search.length < 2) {
       return reply.code(400).send({ error: 'Enter at least two characters to search patients' });
     }
     try {
@@ -354,14 +630,14 @@ export async function registerClinicRoutes(app, config, security) {
          FROM clinic_users u
          LEFT JOIN appointments a ON a.patient_user_id = u.id
          WHERE u.role = 'patient' AND u.active = true
-           AND (
+           AND ($1 = '' OR (
              position(lower($1) in lower(u.display_name)) > 0
              OR position(lower($1) in lower(u.email)) > 0
              OR position(lower($1) in lower(COALESCE(u.phone, ''))) > 0
-           )
+           ))
          GROUP BY u.id
          ORDER BY u.display_name
-         LIMIT 50`,
+         LIMIT 100`,
         [search]
       );
       await audit(app.pg, request.clinicUser.id, 'therapist.patient.search', 'patient', null);
@@ -842,6 +1118,8 @@ export async function registerClinicRoutes(app, config, security) {
     try {
       const { rows } = await app.pg.query(
         `SELECT i.id, i.form_version AS "formVersion", i.encrypted_payload AS payload,
+                i.payload_schema_version AS "schemaVersion",
+                i.pdf_storage_key AS "pdfStorageKey",
                 i.submitted_at AS "submittedAt"
          FROM patient_intake_records i JOIN appointments a ON a.id = i.appointment_id
          WHERE i.appointment_id = $1 ORDER BY i.form_version DESC LIMIT 1`,
@@ -853,13 +1131,39 @@ export async function registerClinicRoutes(app, config, security) {
         intake: {
           id: rows[0].id,
           formVersion: rows[0].formVersion,
+          schemaVersion: rows[0].schemaVersion,
           submittedAt: rows[0].submittedAt,
+          pdfAvailable: Boolean(rows[0].pdfStorageKey),
           ...security.decrypt(rows[0].payload)
         }
       };
     } catch (error) {
       request.log.error({ err: error }, 'Therapist could not read intake record');
       return reply.code(503).send({ error: 'Intake record is temporarily unavailable' });
+    }
+  });
+
+  app.get('/api/v1/therapist/appointments/:id/intake.pdf', {
+    preHandler: requireRole(app, ['therapist', 'admin'], config),
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    try {
+      const { rows } = await app.pg.query(
+        `SELECT i.id, i.form_version AS "formVersion", i.pdf_storage_key AS "storageKey",
+          i.pdf_sha256 AS "pdfSha256"
+         FROM patient_intake_records i JOIN appointments a ON a.id = i.appointment_id
+         WHERE a.id = $1 ORDER BY i.form_version DESC LIMIT 1`,
+        [request.params.id]
+      );
+      if (!rows.length || !rows[0].storageKey) return reply.code(404).send({ error: 'Health intake PDF not found' });
+      const pdf = await readClinicalPdf(config, security, rows[0].storageKey, rows[0].pdfSha256);
+      await audit(app.pg, request.clinicUser.id, 'therapist.intake.pdf.download', 'intake', rows[0].id);
+      reply.header('Content-Type', 'application/pdf');
+      reply.header('Content-Disposition', `attachment; filename="HealthHistory_${rows[0].formVersion}.pdf"`);
+      return reply.send(pdf);
+    } catch (error) {
+      request.log.error({ err: error }, 'Therapist health intake PDF could not be loaded');
+      return reply.code(503).send({ error: 'Health intake PDF is temporarily unavailable' });
     }
   });
 
@@ -1207,42 +1511,243 @@ export async function registerClinicRoutes(app, config, security) {
     }
   });
 
+  app.get('/api/v1/therapist/appointments/:id/invoice-draft', {
+    preHandler: requireRole(app, ['therapist', 'admin'], config),
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    try {
+      const { rows } = await app.pg.query(
+        `SELECT a.id AS "appointmentId", a.patient_user_id AS "patientUserId",
+                a.client_name AS "patientName", a.client_email AS "patientEmail",
+                a.client_phone AS "patientPhone", s.name AS service,
+                a.duration_minutes AS "durationMinutes",
+                to_char(a.start_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS "startAt",
+                to_char(a.start_at, 'YYYY-MM-DD') AS "serviceDate",
+                  to_char(a.start_at, 'HH24:MI') AS "serviceTime",
+                  intake.encrypted_payload AS "intakePayload"
+         FROM appointments a
+         JOIN services s ON s.id = a.service_id
+                LEFT JOIN LATERAL (
+                  SELECT encrypted_payload FROM patient_intake_records
+                  WHERE appointment_id = a.id ORDER BY form_version DESC LIMIT 1
+                ) intake ON true
+         WHERE a.id = $1 AND a.status = 'completed' AND a.patient_user_id IS NOT NULL`,
+        [request.params.id]
+      );
+      if (!rows.length) {
+        return reply.code(404).send({ error: 'A completed appointment with a linked client is required' });
+      }
+      const existing = await app.pg.query(
+        'SELECT id FROM clinic_invoices WHERE appointment_id = $1',
+        [request.params.id]
+      );
+      if (existing.rows.length) {
+        return reply.code(409).send({ error: 'This appointment already has an invoice', invoiceId: existing.rows[0].id });
+      }
+      const { intakePayload, ...appointment } = rows[0];
+      await audit(app.pg, request.clinicUser.id, 'therapist.invoice.draft.read', 'appointment', appointment.appointmentId);
+      const intake = intakePayload ? security.decrypt(intakePayload) : {};
+      const answers = intake.answers || intake;
+      const patientCity = [answers.addrCity, answers.addrProv, answers.addrPostal].filter(Boolean).join(', ');
+      return {
+        ...appointment,
+        patientAddress: [answers.addrStreet, answers.addrUnit && `Unit ${answers.addrUnit}`].filter(Boolean).join(', '),
+        patientCity,
+        patientDOB: answers.dob || '',
+        insurancePlan: answers.ins1_company || '',
+        policyNumber: answers.ins1_policy_num || '',
+        referringMD: answers.docName || '',
+        therapistName: request.clinicUser.displayName,
+        therapistRegistration: request.clinicUser.registrationNumber || '',
+        invoiceNumber: `EG-${appointment.serviceDate.replaceAll('-', '')}-${randomUUID().slice(0, 8).toUpperCase()}`
+      };
+    } catch (error) {
+      request.log.error({ err: error }, 'Invoice draft could not be loaded');
+      return reply.code(503).send({ error: 'Invoice draft is temporarily unavailable' });
+    }
+  });
+
   app.post('/api/v1/therapist/appointments/:id/invoice', {
     preHandler: requireRole(app, ['therapist', 'admin'], config),
     schema: {
       params: uuidParams,
       body: {
         type: 'object',
-        required: ['amountCents', 'therapistRegistration'],
+        required: ['therapistRegistration'],
         additionalProperties: false,
         properties: {
+          invoiceNumber: { type: 'string', minLength: 1, maxLength: 60, pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]*$' },
           amountCents: { type: 'integer', minimum: 1, maximum: 100000000 },
-          therapistRegistration: { type: 'string', minLength: 1, maxLength: 100 }
+          therapistRegistration: { type: 'string', minLength: 1, maxLength: 100 },
+          lineItems: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 20,
+            items: {
+              type: 'object',
+              required: ['description', 'amountCents'],
+              additionalProperties: false,
+              properties: {
+                description: { type: 'string', minLength: 1, maxLength: 200 },
+                durationMinutes: { type: 'integer', minimum: 1, maximum: 600 },
+                amountCents: { type: 'integer', minimum: 1, maximum: 100000000 }
+              }
+            }
+          },
+          metadata: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              invoiceDate: { type: 'string', format: 'date' },
+              invoiceTime: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+              therapistName: { type: 'string', maxLength: 120 },
+              patientAddress: { type: 'string', maxLength: 240 },
+              patientCity: { type: 'string', maxLength: 120 },
+              patientDOB: { type: 'string', format: 'date' },
+              insurancePlan: { type: 'string', maxLength: 120 },
+              policyNumber: { type: 'string', maxLength: 120 },
+              referringMD: { type: 'string', maxLength: 120 },
+              signedDate: { type: 'string', format: 'date' },
+              signatureDataUrl: { type: 'string', maxLength: 200000, pattern: '^data:image/png;base64,' }
+            }
+          },
+          payments: {
+            type: 'array',
+            maxItems: 10,
+            items: {
+              type: 'object',
+              required: ['method', 'amountCents'],
+              additionalProperties: false,
+              properties: {
+                method: { type: 'string', enum: ['etransfer', 'insurance', 'cash', 'card', 'other'] },
+                amountCents: { type: 'integer', minimum: 1, maximum: 100000000 }
+              }
+            }
+          }
         }
       }
     }
   }, async (request, reply) => {
+    const client = await app.pg.connect();
     try {
-      const { rows } = await app.pg.query(
+      await client.query('BEGIN');
+      const appointmentResult = await client.query(
+        `SELECT a.id, a.patient_user_id AS "patientUserId", a.status,
+                a.duration_minutes AS "durationMinutes", a.start_at AS "startAt",
+                to_char(a.start_at, 'YYYY-MM-DD') AS "serviceDate", u.email AS "patientEmail",
+                s.name AS service
+         FROM appointments a
+         JOIN clinic_users u ON u.id = a.patient_user_id
+         JOIN services s ON s.id = a.service_id
+         WHERE a.id = $1 AND a.status = 'completed' AND a.patient_user_id IS NOT NULL
+         FOR UPDATE OF a`,
+        [request.params.id]
+      );
+      if (!appointmentResult.rows.length) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'A billable appointment was not found or was already invoiced' });
+      }
+      const appointment = appointmentResult.rows[0];
+      const existing = await client.query(
+        'SELECT id FROM clinic_invoices WHERE appointment_id = $1 OR ($2::text IS NOT NULL AND invoice_number = $2)',
+        [request.params.id, request.body.invoiceNumber || null]
+      );
+      if (existing.rows.length) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'This appointment or invoice number has already been used' });
+      }
+
+      const lineItems = request.body.lineItems || [{
+        description: appointment.service,
+        durationMinutes: Number(appointment.durationMinutes),
+        amountCents: request.body.amountCents
+      }];
+      if (lineItems.some(item => !item.amountCents)) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'At least one priced treatment is required' });
+      }
+      const amountCents = lineItems.reduce((sum, item) => sum + item.amountCents, 0);
+      if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 100000000) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'Invoice total must be between $0.01 and $1,000,000.00' });
+      }
+      const payments = request.body.payments || [];
+      const paidCents = payments.reduce((sum, payment) => sum + payment.amountCents, 0);
+      if (!Number.isSafeInteger(paidCents) || paidCents > amountCents) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'Recorded payments cannot exceed the invoice total' });
+      }
+      const serviceDate = String(appointment.serviceDate).slice(0, 10);
+      const metadata = request.body.metadata || {};
+      if (metadata.invoiceDate && metadata.invoiceDate !== serviceDate) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'The service date must match the appointment date' });
+      }
+      const invoiceNumber = request.body.invoiceNumber?.trim()
+        || `EG-${serviceDate.replaceAll('-', '')}-${randomUUID().slice(0, 8).toUpperCase()}`;
+      const invoiceId = randomUUID();
+      const subtotalCents = Math.round(amountCents * 100 / 113);
+      const invoicePayload = {
+        invoiceNumber,
+        lineItems,
+        subtotalCents,
+        hstCents: amountCents - subtotalCents,
+        metadata
+      };
+      await client.query(
         `INSERT INTO clinic_invoices
          (id, appointment_id, patient_user_id, therapist_user_id, service_description,
-          therapist_registration, service_date, amount_cents)
-         SELECT $1, a.id, a.patient_user_id, $2, s.name, $3, a.start_at::date, $4
-         FROM appointments a JOIN services s ON s.id = a.service_id
-         WHERE a.id = $5 AND a.status = 'completed' AND a.patient_user_id IS NOT NULL
-         ON CONFLICT (appointment_id) DO NOTHING
-         RETURNING id`,
+          therapist_registration, service_date, amount_cents, invoice_number, encrypted_payload, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
         [
-          randomUUID(), request.clinicUser.id, request.body.therapistRegistration.trim(),
-          request.body.amountCents, request.params.id
+          invoiceId, appointment.id, appointment.patientUserId, request.clinicUser.id,
+          appointment.service,
+          request.body.therapistRegistration.trim(), serviceDate, amountCents,
+          invoiceNumber, security.encrypt(invoicePayload), paidCents === amountCents ? 'paid' : 'open'
         ]
       );
-      if (!rows.length) return reply.code(409).send({ error: 'A billable appointment was not found or was already invoiced' });
-      await audit(app.pg, request.clinicUser.id, 'therapist.invoice.create', 'invoice', rows[0].id);
-      return reply.code(201).send({ invoiceId: rows[0].id });
+
+      const issuedReceipts = [];
+      let receiptBalanceCents = amountCents;
+      for (const payment of payments) {
+        const paymentId = randomUUID();
+        const receiptId = randomUUID();
+        const receiptNumber = `EG-${new Date().getUTCFullYear()}-${paymentId.slice(0, 8).toUpperCase()}`;
+        await client.query(
+          `INSERT INTO clinic_payments (id, invoice_id, recorded_by, method, amount_cents, received_at)
+           VALUES ($1, $2, $3, $4, $5, now())`,
+          [paymentId, invoiceId, request.clinicUser.id, payment.method, payment.amountCents]
+        );
+        await client.query(
+          `INSERT INTO clinic_receipts (id, invoice_id, payment_id, issued_by, receipt_number)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [receiptId, invoiceId, paymentId, request.clinicUser.id, receiptNumber]
+        );
+        receiptBalanceCents -= payment.amountCents;
+        await persistReceiptSnapshot(client, receiptId, security, receiptBalanceCents);
+        issuedReceipts.push({ receiptId, receiptNumber });
+      }
+      await audit(client, request.clinicUser.id, 'therapist.invoice.create', 'invoice', invoiceId);
+      await client.query('COMMIT');
+
+      const notificationStatus = paidCents
+        ? await notifyOne(app, appointment.patientEmail, 'A payment was recorded with a new ErinGlen Wellness invoice. Sign in to your patient portal to view your receipt.')
+        : 'not_sent';
+      return reply.code(201).send({
+        invoiceId, invoiceNumber, amountCents, paidCents,
+        balanceCents: amountCents - paidCents,
+        receipts: issuedReceipts,
+        notificationStatus
+      });
     } catch (error) {
+      await rollback(client, request.log);
+      if (error.code === '23505') {
+        return reply.code(409).send({ error: 'That invoice number has already been used' });
+      }
       request.log.error({ err: error }, 'Invoice could not be created');
       return reply.code(503).send({ error: 'Invoice is temporarily unavailable' });
+    } finally {
+      client.release();
     }
   });
 
@@ -1254,7 +1759,8 @@ export async function registerClinicRoutes(app, config, security) {
         `SELECT i.id, i.patient_user_id AS "patientUserId",
                 i.appointment_id AS "appointmentId", i.service_description AS service,
                 i.therapist_registration AS "therapistRegistration", i.service_date AS "serviceDate",
-                i.amount_cents AS "amountCents", i.status, u.display_name AS patient,
+                i.amount_cents AS "amountCents", i.invoice_number AS "invoiceNumber",
+                i.encrypted_payload AS "encryptedPayload", i.status, u.display_name AS patient,
                 COALESCE((SELECT SUM(p.amount_cents) FROM clinic_payments p WHERE p.invoice_id=i.id),0)
                   - COALESCE((SELECT SUM(r.amount_cents) FROM clinic_refunds r
                               JOIN clinic_payments p ON p.id=r.payment_id WHERE p.invoice_id=i.id),0)
@@ -1262,10 +1768,77 @@ export async function registerClinicRoutes(app, config, security) {
          FROM clinic_invoices i JOIN clinic_users u ON u.id = i.patient_user_id
          ORDER BY i.created_at DESC LIMIT 200`
       );
-      return { invoices: rows };
+      return {
+        invoices: rows.map(({ encryptedPayload, ...invoice }) => ({
+          ...invoice,
+          invoiceNumber: invoice.invoiceNumber
+            || (encryptedPayload ? security.decrypt(encryptedPayload).invoiceNumber : null)
+        }))
+      };
     } catch (error) {
       request.log.error({ err: error }, 'Invoice list could not be loaded');
       return reply.code(503).send({ error: 'Invoices are temporarily unavailable' });
+    }
+  });
+
+  app.get('/api/v1/therapist/invoices/:id', {
+    preHandler: requireRole(app, ['therapist', 'admin'], config),
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    try {
+      const { rows } = await app.pg.query(
+        `SELECT i.id, i.appointment_id AS "appointmentId",
+                i.service_description AS service, i.therapist_registration AS "therapistRegistration",
+                i.service_date AS "serviceDate", i.amount_cents AS "amountCents",
+                i.invoice_number AS "invoiceNumber", i.encrypted_payload AS "encryptedPayload",
+                i.currency, i.status, i.created_at AS "createdAt",
+                patient.display_name AS patient, patient.email AS "patientEmail",
+                patient.phone AS "patientPhone", therapist.display_name AS therapist,
+                a.start_at AS "appointmentStartAt", a.duration_minutes AS "durationMinutes"
+         FROM clinic_invoices i
+         JOIN clinic_users patient ON patient.id = i.patient_user_id
+         JOIN clinic_users therapist ON therapist.id = i.therapist_user_id
+         JOIN appointments a ON a.id = i.appointment_id
+         WHERE i.id = $1`,
+        [request.params.id]
+      );
+      if (!rows.length) return reply.code(404).send({ error: 'Invoice not found' });
+
+      const payments = await app.pg.query(
+        `SELECT p.id, p.method, p.amount_cents AS "amountCents",
+                p.received_at AS "receivedAt", p.reference,
+                r.id AS "receiptId", r.receipt_number AS "receiptNumber",
+                r.issued_at AS "receiptIssuedAt"
+         FROM clinic_payments p
+         LEFT JOIN clinic_receipts r ON r.payment_id = p.id
+         WHERE p.invoice_id = $1
+         ORDER BY p.received_at, p.id`,
+        [request.params.id]
+      );
+      const refunds = await app.pg.query(
+        `SELECT r.id, r.payment_id AS "paymentId", r.amount_cents AS "amountCents",
+                r.reason, r.refunded_at AS "refundedAt"
+         FROM clinic_refunds r
+         JOIN clinic_payments p ON p.id = r.payment_id
+         WHERE p.invoice_id = $1
+         ORDER BY r.refunded_at, r.id`,
+        [request.params.id]
+      );
+      await audit(app.pg, request.clinicUser.id, 'therapist.invoice.read', 'invoice', request.params.id);
+      const { encryptedPayload, ...invoice } = rows[0];
+      return {
+        invoice: {
+          ...invoice,
+          invoiceNumber: invoice.invoiceNumber
+            || (encryptedPayload ? security.decrypt(encryptedPayload).invoiceNumber : null),
+          details: encryptedPayload ? security.decrypt(encryptedPayload) : null
+        },
+        payments: payments.rows,
+        refunds: refunds.rows
+      };
+    } catch (error) {
+      request.log.error({ err: error }, 'Invoice details could not be loaded');
+      return reply.code(503).send({ error: 'Invoice details are temporarily unavailable' });
     }
   });
 
@@ -1329,6 +1902,7 @@ export async function registerClinicRoutes(app, config, security) {
         [receiptId, request.params.id, paymentId, request.clinicUser.id, receiptNumber]
       );
       const newBalance = outstanding - request.body.amountCents;
+      await persistReceiptSnapshot(client, receiptId, security, newBalance);
       if (newBalance === 0) {
         await client.query("UPDATE clinic_invoices SET status = 'paid' WHERE id = $1", [request.params.id]);
       }
@@ -1435,6 +2009,40 @@ export async function registerClinicRoutes(app, config, security) {
     }
   });
 
+  app.get('/api/v1/receipts/:id', {
+    preHandler: requireUser(app, config),
+    schema: { params: uuidParams }
+  }, async (request, reply) => {
+    if (!config.clinicalFeaturesEnabled) {
+      return reply.code(503).send({ error: 'Patient and clinical portals are not enabled' });
+    }
+    try {
+      const { rows } = await app.pg.query(
+        `SELECT r.encrypted_template_payload AS "encryptedTemplatePayload",
+          r.template_version AS "templateVersion",
+          i.patient_user_id AS "patientUserId"
+         FROM clinic_receipts r
+         JOIN clinic_invoices i ON i.id = r.invoice_id
+         WHERE r.id = $1`,
+        [request.params.id]
+      );
+      const row = rows[0];
+      if (!row
+        || (request.clinicUser.role === 'patient' && row.patientUserId !== request.clinicUser.id)
+        || !['patient', 'therapist', 'admin'].includes(request.clinicUser.role)) {
+        return reply.code(404).send({ error: 'Receipt not found' });
+      }
+      const document = row.encryptedTemplatePayload
+        ? security.decrypt(row.encryptedTemplatePayload)
+        : await persistReceiptSnapshot(app.pg, request.params.id, security);
+      await audit(app.pg, request.clinicUser.id, 'receipt.download', 'receipt', request.params.id);
+      return { ...document, templateVersion: Number(row.templateVersion) || 1 };
+    } catch (error) {
+      request.log.error({ err: error }, 'Receipt details could not be loaded');
+      return reply.code(503).send({ error: 'Receipt is temporarily unavailable' });
+    }
+  });
+
   app.get('/api/v1/receipts/:id.pdf', { preHandler: requireUser(app, config), schema: { params: uuidParams } },
     async (request, reply) => {
       if (!config.clinicalFeaturesEnabled) {
@@ -1442,16 +2050,9 @@ export async function registerClinicRoutes(app, config, security) {
       }
       try {
         const { rows } = await app.pg.query(
-          `SELECT r.id, r.receipt_number AS "receiptNumber", r.issued_at AS "issuedAt",
-                  i.service_description AS service, i.service_date AS "serviceDate",
-                  i.therapist_registration AS "therapistRegistration", i.amount_cents AS "invoiceCents",
-                  i.patient_user_id AS "patientUserId", patient.display_name AS "patientName",
-                  therapist.display_name AS "therapistName", p.amount_cents AS "amountCents",
-                  p.method, p.received_at AS "receivedAt"
-           FROM clinic_receipts r JOIN clinic_invoices i ON i.id = r.invoice_id
-           JOIN clinic_users patient ON patient.id = i.patient_user_id
-           JOIN clinic_users therapist ON therapist.id = i.therapist_user_id
-           JOIN clinic_payments p ON p.id = r.payment_id WHERE r.id = $1`,
+            `SELECT r.id, i.patient_user_id AS "patientUserId"
+             FROM clinic_receipts r JOIN clinic_invoices i ON i.id = r.invoice_id
+             WHERE r.id = $1`,
           [request.params.id]
         );
         const receipt = rows[0];
@@ -1460,10 +2061,9 @@ export async function registerClinicRoutes(app, config, security) {
           return reply.code(404).send({ error: 'Receipt not found' });
         }
         await audit(app.pg, request.clinicUser.id, 'receipt.download', 'receipt', receipt.id);
-        const pdf = await buildReceiptPdf(receipt);
-        reply.header('Content-Type', 'application/pdf');
-        reply.header('Content-Disposition', `attachment; filename="${receipt.receiptNumber}.pdf"`);
-        return reply.send(pdf);
+        return reply.redirect(
+          `${config.frontendOrigin}/invoice.html?receiptId=${encodeURIComponent(receipt.id)}`
+        );
       } catch (error) {
         request.log.error({ err: error }, 'Receipt PDF could not be generated');
         return reply.code(503).send({ error: 'Receipt is temporarily unavailable' });
@@ -1628,42 +2228,306 @@ async function rollback(client, logger) {
   }
 }
 
-const uuidParams = {
-  type: 'object',
-  required: ['id'],
-  properties: { id: { type: 'string', format: 'uuid' } }
-};
-
-const textArray = {
-  type: 'array',
-  maxItems: 50,
-  items: { type: 'string', maxLength: 1000 }
-};
-
-async function buildReceiptPdf(receipt) {
-  const document = new PDFDocument({ size: 'LETTER', margin: 54, compress: true, info: { Title: 'ErinGlen Wellness Receipt' } });
-  const chunks = [];
-  document.on('data', chunk => chunks.push(chunk));
-  const finished = new Promise((resolve, reject) => {
-    document.on('end', resolve);
-    document.on('error', reject);
-  });
-  document.fontSize(22).fillColor('#2d5a3d').text('ErinGlen Wellness', { align: 'center' });
-  document.moveDown().fontSize(18).fillColor('#333333').text('Treatment Receipt', { align: 'center' });
-  document.moveDown(2).fontSize(11);
-  document.text(`Receipt number: ${receipt.receiptNumber}`);
-  document.text(`Issued: ${new Date(receipt.issuedAt).toLocaleString('en-CA', { timeZone: 'America/Toronto' })}`);
-  document.text(`Patient: ${receipt.patientName}`);
-  document.text(`Therapist: ${receipt.therapistName}`);
-  document.text(`Registration: ${receipt.therapistRegistration}`);
-  document.text(`Treatment: ${receipt.service}`);
-  document.text(`Date of service: ${new Date(receipt.serviceDate).toLocaleDateString('en-CA', { timeZone: 'UTC' })}`);
-  document.text(`Payment received: $${(receipt.amountCents / 100).toFixed(2)} CAD`);
-  document.text(`Payment method: ${receipt.method}`);
-  document.text(`Payment date: ${new Date(receipt.receivedAt).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' })}`);
-  document.moveDown().fontSize(9).fillColor('#666666')
-    .text('This receipt records the payment amount received for the treatment described above.');
-  document.end();
-  await finished;
-  return Buffer.concat(chunks);
+function validDateOnly(value) {
+  if (!value || typeof value !== 'string') return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isNaN(date.valueOf()) ? null : value;
 }
+
+function textValue(value, maxLength = 1000) {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text ? text.slice(0, maxLength) : null;
+}
+
+async function persistNormalizedIntake(client, patient, appointmentId, intakeId, answers, signedAt) {
+  await client.query(
+    `INSERT INTO patient_profiles
+      (patient_user_id, date_of_birth, occupation, referral, street_address, unit, city, province, postal_code, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+     ON CONFLICT (patient_user_id) DO UPDATE SET
+      date_of_birth = COALESCE(EXCLUDED.date_of_birth, patient_profiles.date_of_birth),
+      occupation = COALESCE(EXCLUDED.occupation, patient_profiles.occupation),
+      referral = COALESCE(EXCLUDED.referral, patient_profiles.referral),
+      street_address = COALESCE(EXCLUDED.street_address, patient_profiles.street_address),
+      unit = COALESCE(EXCLUDED.unit, patient_profiles.unit),
+      city = COALESCE(EXCLUDED.city, patient_profiles.city),
+      province = COALESCE(EXCLUDED.province, patient_profiles.province),
+      postal_code = COALESCE(EXCLUDED.postal_code, patient_profiles.postal_code),
+      updated_at = now()`,
+    [patient.id, validDateOnly(answers.dob), textValue(answers.occupation), textValue(answers.referral),
+      textValue(answers.addrStreet), textValue(answers.addrUnit), textValue(answers.addrCity),
+      textValue(answers.addrProv), textValue(answers.addrPostal)]
+  );
+
+  const contactTypes = [
+    ['email', patient.email, true],
+    ['home_phone', answers.phoneHome, false],
+    ['cell_phone', answers.phoneCell, false],
+    ['work_phone', answers.phoneWork, false]
+  ];
+  for (const [contactType, value, isPrimary] of contactTypes) {
+    const contact = textValue(value, 120);
+    if (contact) {
+      await client.query(
+        `INSERT INTO patient_contacts (id, patient_user_id, intake_id, contact_type, value, is_primary)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [randomUUID(), patient.id, intakeId, contactType, contact, isPrimary]
+      );
+    }
+  }
+
+  await client.query(
+    `INSERT INTO patient_healthcare_contacts
+      (id, patient_user_id, intake_id, full_name, phone, street_address, unit, city, province, postal_code)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [randomUUID(), patient.id, intakeId, textValue(answers.docName, 120), textValue(answers.docPhone, 30),
+      textValue(answers.docStreet), textValue(answers.docUnit), textValue(answers.docCity),
+      textValue(answers.docProv), textValue(answers.docPostal)]
+  );
+
+  const insurancePlans = [
+    ['primary', 'ins1'], ['secondary', 'ins2']
+  ];
+  for (const [priority, prefix] of insurancePlans) {
+    if (priority === 'secondary' && answers.hasSecondaryIns !== true) continue;
+    await client.query(
+      `INSERT INTO patient_insurance_plans
+       (id, patient_user_id, intake_id, priority, company_name, policy_holder_first_name,
+        policy_holder_last_name, policy_number, certificate_id, policy_holder_date_of_birth,
+        patient_first_name, patient_last_name, relationship, insurance_authorized)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [randomUUID(), patient.id, intakeId, priority,
+        textValue(answers[`${prefix}_company`], 120), textValue(answers[`${prefix}_ph_fname`], 120),
+        textValue(answers[`${prefix}_ph_lname`], 120), textValue(answers[`${prefix}_policy_num`], 120),
+        textValue(answers[`${prefix}_cert_id`], 120), validDateOnly(answers[`${prefix}_dob`]),
+        textValue(answers[`${prefix}_patient_fname`], 120), textValue(answers[`${prefix}_patient_lname`], 120),
+        textValue(answers[`${prefix}_relationship`], 30), priority === 'primary' && answers.ins_authorization === true]
+    );
+  }
+
+  for (const [field, table] of [['meds', 'patient_medications'], ['allergies', 'patient_allergies']]) {
+    const value = textValue(answers[field], 100000);
+    if (!value) continue;
+    if (table === 'patient_medications') {
+      await client.query(
+        `INSERT INTO patient_medications (id, patient_user_id, intake_id, medication_text)
+         VALUES ($1, $2, $3, $4)`, [randomUUID(), patient.id, intakeId, value]
+      );
+    } else {
+      await client.query(
+        `INSERT INTO patient_allergies (id, patient_user_id, intake_id, allergy_text)
+         VALUES ($1, $2, $3, $4)`, [randomUUID(), patient.id, intakeId, value]
+      );
+    }
+  }
+
+  const narrativeConditions = [
+    ['narrative', answers.illnesses],
+    ['family_history', answers.famHistory],
+    ['accident', answers.accidents],
+    ['narrative', answers.otherConditions]
+  ];
+  for (const [source, value] of narrativeConditions) {
+    const description = textValue(value, 100000);
+    if (description) {
+      await client.query(
+        `INSERT INTO patient_medical_conditions
+         (id, patient_user_id, intake_id, source, description, family_history)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [randomUUID(), patient.id, intakeId, source, description, source === 'family_history']
+      );
+    }
+  }
+
+  for (const [key, value] of Object.entries(answers)) {
+    if (key.startsWith('c_') && value === true) {
+      await client.query(
+        `INSERT INTO patient_medical_conditions
+         (id, patient_user_id, intake_id, source, code, description)
+         VALUES ($1, $2, $3, 'checklist', $4, $4)`,
+        [randomUUID(), patient.id, intakeId, key]
+      );
+    }
+  }
+
+  await client.query(
+    `INSERT INTO patient_lifestyle_responses
+     (id, patient_user_id, intake_id, exercise, water, sleep, eating)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [randomUUID(), patient.id, intakeId, answers.ls_exercise || null,
+      answers.ls_water || null, answers.ls_sleep || null, answers.ls_eating || null]
+  );
+
+  await client.query(
+    `INSERT INTO patient_treatment_preferences
+     (id, patient_user_id, intake_id, previous_massage, last_massage,
+      chiropractor, physiotherapist, naturopath, osteopath, other_practitioner)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [randomUUID(), patient.id, intakeId, answers.prevMassage || null, textValue(answers.lastMassage),
+      answers.hcp_chiro === true, answers.hcp_physio === true, answers.hcp_naturo === true,
+      answers.hcp_osteo === true, textValue(answers.hcp_other, 500)]
+  );
+
+  if (answers.bodyMarks && typeof answers.bodyMarks === 'object') {
+    for (const [diagramId, areas] of Object.entries(answers.bodyMarks)) {
+      if (!Array.isArray(areas)) continue;
+      for (const area of areas) {
+        const description = textValue(area, 100);
+        if (!description) continue;
+        await client.query(
+          `INSERT INTO patient_body_markings
+           (id, patient_user_id, intake_id, diagram_id, area)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [randomUUID(), patient.id, intakeId, textValue(diagramId, 20), description]
+        );
+        await client.query(
+          `INSERT INTO patient_medical_conditions
+           (id, patient_user_id, intake_id, source, description)
+           VALUES ($1, $2, $3, 'body_mark', $4)`,
+          [randomUUID(), patient.id, intakeId, `${diagramId}: ${description}`]
+        );
+      }
+    }
+  }
+
+  const consentText = [
+    'I attest that the information I have provided is true and complete to the best of my knowledge.',
+    'I understand the information I have provided on this form is confidential and will not be released without my written consent.',
+    'I understand that the therapist can end treatment at any time due to inappropriate behaviour.',
+    'I consent to a health assessment / reassessments and therapeutic massage treatment at ErinGlenWellness.',
+    'I authorize the therapist to contact my doctor or other health care professional listed above if required for treatment purposes.',
+    'I understand that all sessions include a pre-health assessment and change time.',
+    'I understand 24 hours notice is required to reschedule all future appointments, or full charges will apply.',
+    'I authorize my health file to be transferred to another ErinGlenWellness clinic if I relocate or a new clinic opens closer to my household.'
+  ].join('\n');
+  await client.query(
+    `INSERT INTO patient_consents
+     (id, patient_user_id, intake_id, consent_type, consent_version, consent_text_hash, acknowledged, signed_at)
+     VALUES ($1, $2, $3, 'health_intake_and_treatment', '1.0', $4, true, $5)`,
+    [randomUUID(), patient.id, intakeId, createHash('sha256').update(consentText).digest('hex'), signedAt]
+  );
+
+  if (answers.signature?.startsWith('data:image/png;base64,')) {
+    await client.query(
+      `INSERT INTO patient_signatures
+       (id, patient_user_id, intake_id, signature_sha256, signed_at)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [randomUUID(), patient.id, intakeId,
+        createHash('sha256').update(answers.signature).digest('hex'), signedAt]
+    );
+  }
+}
+
+async function persistReceiptSnapshot(database, receiptId, security, balanceCents) {
+  const { rows } = await database.query(
+        `SELECT r.id AS "receiptId", r.receipt_number AS "receiptNumber",
+          r.template_version AS "templateVersion",
+            r.issued_at AS "issuedAt", i.id AS "invoiceId",
+            i.invoice_number AS "invoiceNumber", i.service_description AS service,
+            to_char(i.service_date, 'YYYY-MM-DD') AS "serviceDate",
+            i.therapist_registration AS "therapistRegistration",
+            i.amount_cents AS "invoiceCents", i.currency,
+            i.encrypted_payload AS "invoicePayload",
+            patient.display_name AS patient, patient.phone AS "patientPhone",
+            therapist.display_name AS therapist, a.start_at AS "appointmentStartAt",
+            a.duration_minutes AS "durationMinutes",
+            p.id AS "paymentId", p.amount_cents AS "amountCents",
+            p.method, p.received_at AS "receivedAt", p.reference
+     FROM clinic_receipts r
+     JOIN clinic_invoices i ON i.id = r.invoice_id
+     JOIN clinic_users patient ON patient.id = i.patient_user_id
+     JOIN clinic_users therapist ON therapist.id = i.therapist_user_id
+     JOIN appointments a ON a.id = i.appointment_id
+     JOIN clinic_payments p ON p.id = r.payment_id
+     WHERE r.id = $1`,
+    [receiptId]
+  );
+  if (!rows.length) throw new Error('Receipt record could not be found for snapshot');
+  const row = rows[0];
+  const details = row.invoicePayload ? security.decrypt(row.invoicePayload) : {};
+  let remainingBalanceCents = balanceCents;
+  if (remainingBalanceCents === undefined) {
+    const totals = await database.query(
+      `SELECT i.amount_cents
+                - COALESCE((SELECT SUM(p.amount_cents) FROM clinic_payments p WHERE p.invoice_id = i.id), 0)
+                + COALESCE((SELECT SUM(refund.amount_cents)
+                            FROM clinic_refunds refund
+                            JOIN clinic_payments p ON p.id = refund.payment_id
+                            WHERE p.invoice_id = i.id), 0) AS balance
+       FROM clinic_invoices i WHERE i.id = $1`,
+      [row.invoiceId]
+    );
+    remainingBalanceCents = Number(totals.rows[0].balance);
+  }
+  const document = {
+    templateVersion: Number(row.templateVersion) || 1,
+    receipt: {
+      id: row.receiptId,
+      receiptNumber: row.receiptNumber,
+      issuedAt: row.issuedAt,
+      balanceCents: Number(remainingBalanceCents)
+    },
+    invoice: {
+      id: row.invoiceId,
+      invoiceNumber: row.invoiceNumber || details.invoiceNumber || null,
+      service: row.service,
+      serviceDate: row.serviceDate,
+      therapistRegistration: row.therapistRegistration,
+      amountCents: Number(row.invoiceCents),
+      currency: row.currency,
+      patient: row.patient,
+      patientPhone: row.patientPhone,
+      therapist: row.therapist,
+      appointmentStartAt: row.appointmentStartAt,
+      durationMinutes: Number(row.durationMinutes),
+      details
+    },
+    payment: {
+      id: row.paymentId,
+      amountCents: Number(row.amountCents),
+      method: row.method,
+      receivedAt: row.receivedAt,
+      reference: row.reference
+    }
+  };
+  await database.query(
+    'UPDATE clinic_receipts SET encrypted_template_payload = $2 WHERE id = $1',
+    [receiptId, security.encrypt(document)]
+  );
+  return document;
+}
+
+function patientDocumentStorageFilePath(config, storageKey) {
+  const root = resolve(config.patientDocumentStorage || config.clinicalFilesPath || 'clinical-files');
+  const filePath = resolve(root, storageKey);
+  const relativePath = relative(root, filePath);
+  if (!relativePath || relativePath.startsWith('..') || isAbsolute(relativePath)) {
+    throw new Error('Patient document path is invalid');
+  }
+  return filePath;
+}
+
+function clinicalFilePath(config, storageKey) {
+  const root = resolve(config.clinicalFilesPath || 'clinical-files');
+  const filePath = resolve(root, storageKey);
+  const relativePath = relative(root, filePath);
+  if (!relativePath || relativePath.startsWith('..') || isAbsolute(relativePath)) {
+    throw new Error('Clinical file path is invalid');
+  }
+  return filePath;
+}
+
+async function readClinicalPdf(config, security, storageKey, expectedHash) {
+  const filePath = storageKey.startsWith('patients/')
+    ? patientDocumentStorageFilePath(config, storageKey)
+    : clinicalFilePath(config, storageKey);
+  const pdf = security.decryptBytes(await readFile(filePath));
+  const actualHash = createHash('sha256').update(pdf).digest('hex');
+  if (actualHash !== expectedHash) throw new Error('Stored intake PDF integrity check failed');
+  return pdf;
+}
+
+
+

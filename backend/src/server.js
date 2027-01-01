@@ -1,13 +1,17 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
 import postgres from '@fastify/postgres';
 import rateLimit from '@fastify/rate-limit';
 import { createGoogleCalendarClient, decryptSecret, encryptSecret } from './google-calendar.js';
 import { createClinicSecurity } from './clinic-security.js';
-import { registerClinicRoutes } from './clinic-routes.js';
+import { seedDevelopmentData } from './development-seed.js';
+import { registerClinicRoutes, requirePatient } from './clinic-routes.js';
+import { preflightPatientDocumentStorage } from './patient-document-storage.js';
 
 const TIME_ZONE = 'America/Toronto';
 const MIGRATIONS_DIRECTORY = new URL('../migrations/', import.meta.url);
@@ -43,6 +47,7 @@ export function loadConfig(env = process.env) {
   }
 
   const staffApiToken = env.STAFF_API_TOKEN || '';
+  const testModeEnabled = env.TEST_MODE === 'true';
   const databaseMode = env.DATABASE_MODE || 'postgres';
   if (!['postgres', 'pglite'].includes(databaseMode)) {
     throw new Error('DATABASE_MODE must be either postgres or pglite.');
@@ -55,8 +60,8 @@ export function loadConfig(env = process.env) {
   const localDevelopmentMode = databaseMode === 'pglite'
     && env.NODE_ENV !== 'production'
     && isLoopbackHost;
-  if (env.DEV_SEED_USERS === 'true' && !localDevelopmentMode) {
-    throw new Error('DEV_SEED_USERS is allowed only with PGlite bound to localhost in development.');
+  if ((testModeEnabled || env.DEV_SEED_USERS === 'true') && !localDevelopmentMode) {
+    throw new Error('TEST_MODE and DEV_SEED_USERS are allowed only with PGlite bound to localhost in development.');
   }
   if (staffApiToken && staffApiToken.length < 32) {
     throw new Error('STAFF_API_TOKEN must contain at least 32 characters.');
@@ -108,6 +113,10 @@ export function loadConfig(env = process.env) {
   if (clinicalFeaturesEnabled && !clinicalDataEncryptionKey) {
     throw new Error('CLINICAL_DATA_ENCRYPTION_KEY must be configured before enabling clinical features.');
   }
+  if ((testModeEnabled || env.DEV_SEED_USERS === 'true')
+    && (!clinicalFeaturesEnabled || !clinicalDataEncryptionKey)) {
+    throw new Error('TEST_MODE requires ENABLE_CLINICAL_FEATURES and CLINICAL_DATA_ENCRYPTION_KEY.');
+  }
   const smtpHost = env.SMTP_HOST || '';
   const smtpFrom = env.SMTP_FROM || '';
   if (Boolean(smtpHost) !== Boolean(smtpFrom)) {
@@ -135,9 +144,13 @@ export function loadConfig(env = process.env) {
     googleAppointmentCalendarId: env.GOOGLE_CALENDAR_ID || '',
     clinicalFeaturesEnabled,
     clinicalDataEncryptionKey,
+    clinicalFilesPath: resolve(env.CLINICAL_FILES_PATH || 'clinical-files'),
+    patientDocumentStorage: resolve(env.PATIENT_DOCUMENT_STORAGE || '/mnt/clinic'),
     localDevelopmentMode,
-    seedDevelopmentUsers: env.DEV_SEED_USERS === 'true',
+    testModeEnabled,
+    seedDevelopmentUsers: testModeEnabled || env.DEV_SEED_USERS === 'true',
     isProduction,
+    runMigrationsAtStartup: !isProduction,
     smtpHost,
     smtpPort,
     smtpSecure: env.SMTP_SECURE === 'true',
@@ -162,11 +175,19 @@ export async function buildApp({
     ajv: { customOptions: { removeAdditional: false } }
   });
 
+  await app.register(multipart, {
+    limits: {
+      fileSize: 6 * 1024 * 1024,
+      files: 1,
+      fields: 20,
+      fieldSize: 2 * 1024 * 1024
+    }
+  });
   await app.register(cors, {
     origin: config.frontendOrigin,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key']
   });
   await app.register(rateLimit, { global: false });
 
@@ -179,6 +200,10 @@ export async function buildApp({
   }
   app.decorate('googleCalendar', googleCalendar);
   app.decorate('clinicSecurity', clinicSecurity);
+
+  if (config.isProduction && config.clinicalFeaturesEnabled) {
+    await preflightPatientDocumentStorage(config.patientDocumentStorage, { requireMount: true });
+  }
 
   app.addHook('onRequest', async (request, reply) => {
     if (!request.url.startsWith('/api/')) return;
@@ -202,7 +227,12 @@ export async function buildApp({
 
   app.get('/api/v1/demo', async () => ({
     demo: true,
-    services: ['Swedish Massage', 'Deep Tissue Massage', 'Hot Stone Therapy'],
+    services: [
+      'Lymphatic Drainage Massage',
+      'Swedish / Deep Tissue',
+      'Hot Stone Therapy',
+      'Cupping Therapy'
+    ],
     example: {
       name: 'Alex Example',
       email: 'alex@example.invalid',
@@ -215,9 +245,19 @@ export async function buildApp({
   app.get('/api/v1/services', async (_request, reply) => {
     try {
       const { rows } = await app.pg.query(
-        `SELECT id, name, durations_minutes AS "durationsMinutes",
-                buffer_minutes AS "bufferMinutes"
-         FROM services WHERE active = TRUE ORDER BY name`
+        `SELECT s.id, s.name, s.buffer_minutes AS "bufferMinutes",
+                COALESCE(array_agg(r.duration_minutes ORDER BY r.duration_minutes)
+                  FILTER (WHERE r.duration_minutes IS NOT NULL), ARRAY[]::integer[]) AS "durationsMinutes",
+                COALESCE(jsonb_agg(jsonb_build_object(
+                  'durationMinutes', r.duration_minutes,
+                  'priceCents', r.price_cents,
+                  'currency', r.currency
+                ) ORDER BY r.duration_minutes) FILTER (WHERE r.duration_minutes IS NOT NULL), '[]'::jsonb) AS rates
+         FROM services s
+         LEFT JOIN service_rates r ON r.service_id = s.id AND r.active
+         WHERE s.active = TRUE
+         GROUP BY s.id
+         ORDER BY s.name`
       );
       return { services: rows };
     } catch (error) {
@@ -440,45 +480,21 @@ export async function buildApp({
     }
   });
 
-  app.post('/api/v1/appointment-requests', {
-    config: {
-      rateLimit: {
-        max: 5,
-        timeWindow: '15 minutes',
-        keyGenerator: request => request.headers['cf-connecting-ip'] || request.ip
-      }
-    },
-    schema: {
-      body: {
-        type: 'object',
-        required: ['name', 'email', 'phone', 'date', 'time', 'serviceId', 'durationMinutes'],
-        additionalProperties: false,
-        properties: {
-          name: { type: 'string', minLength: 2, maxLength: 120 },
-          email: { type: 'string', format: 'email', maxLength: 254 },
-          phone: { type: 'string', minLength: 7, maxLength: 30, pattern: '^[+()0-9 .-]+$' },
-          date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
-          serviceId: { type: 'string', minLength: 1, maxLength: 80 },
-          durationMinutes: { type: 'integer', minimum: 15, maximum: 240 }
-        }
-      }
-    }
-  }, async (request, reply) => {
+  const createAppointmentRequest = async (request, reply, identity) => {
     if (!config.bookingEnabled) {
       return reply.code(503).send({ error: 'Online appointment requests are not enabled' });
     }
 
-    const { name, email, phone, date, time, serviceId, durationMinutes } = request.body;
+    const { date, time, serviceId, durationMinutes } = request.body;
     if (!isValidDate(date) || date < getClinicDate() || !isValidTime(time)) {
       return reply.code(400).send({ error: 'Choose a valid future date and time' });
     }
-    const clientName = name.trim();
-    const clientEmail = email.trim().toLowerCase();
-    const clientPhone = phone.trim();
+    const clientName = identity.name.trim();
+    const clientEmail = identity.email.trim().toLowerCase();
+    const clientPhone = identity.phone.trim();
     const phoneDigits = clientPhone.match(/\d/g) || [];
     if (clientName.length < 2 || phoneDigits.length < 7) {
-      return reply.code(400).send({ error: 'Enter a valid name and phone number' });
+      return reply.code(400).send({ error: 'Update your account with a valid name and phone number before booking' });
     }
 
     try {
@@ -507,11 +523,14 @@ export async function buildApp({
             $7::date + $8::time,
             $7::date + $8::time + (($6::integer + $9::integer) * interval '1 minute'),
             $10, 'pending', now() + interval '24 hours',
-            (SELECT id FROM clinic_users
-             WHERE email = $3 AND role = 'patient' AND email_verified_at IS NOT NULL AND active = true))
+            COALESCE($11::uuid, (
+              SELECT id FROM clinic_users
+              WHERE email = $3 AND role = 'patient'
+                AND email_verified_at IS NOT NULL AND active = true
+            )))
           RETURNING id, status`,
         [id, clientName, clientEmail, clientPhone, serviceId,
-          durationMinutes, date, time, service.bufferMinutes, TIME_ZONE]
+          durationMinutes, date, time, service.bufferMinutes, TIME_ZONE, identity.userId || null]
       );
 
       const notificationStatus = await notifyTherapists(app, 'A new appointment request is waiting for review.');
@@ -528,7 +547,62 @@ export async function buildApp({
       app.log.error({ err: error }, 'Could not create appointment request');
       return reply.code(503).send({ error: 'We could not submit the request. Please try again later.' });
     }
-  });
+  };
+
+  app.post('/api/v1/appointment-requests', {
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: '15 minutes',
+        keyGenerator: request => request.headers['cf-connecting-ip'] || request.ip
+      }
+    },
+    schema: {
+      body: {
+        type: 'object',
+        required: ['name', 'email', 'phone', 'date', 'time', 'serviceId', 'durationMinutes'],
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', minLength: 2, maxLength: 120 },
+          email: { type: 'string', format: 'email', maxLength: 254 },
+          phone: { type: 'string', minLength: 7, maxLength: 30, pattern: '^[+()0-9 .-]+$' },
+          date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
+          serviceId: { type: 'string', minLength: 1, maxLength: 80 },
+          durationMinutes: { type: 'integer', minimum: 15, maximum: 240 }
+        }
+      }
+    }
+  }, async (request, reply) => createAppointmentRequest(request, reply, request.body));
+
+  app.post('/api/v1/patient/appointment-requests', {
+    preHandler: requirePatient(app, config),
+    config: {
+      rateLimit: {
+        max: 5,
+        timeWindow: '15 minutes',
+        keyGenerator: request => request.headers['cf-connecting-ip'] || request.ip
+      }
+    },
+    schema: {
+      body: {
+        type: 'object',
+        required: ['date', 'time', 'serviceId', 'durationMinutes'],
+        additionalProperties: false,
+        properties: {
+          date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' },
+          serviceId: { type: 'string', minLength: 1, maxLength: 80 },
+          durationMinutes: { type: 'integer', minimum: 15, maximum: 240 }
+        }
+      }
+    }
+  }, async (request, reply) => createAppointmentRequest(request, reply, {
+    name: request.clinicUser.displayName,
+    email: request.clinicUser.email,
+    phone: request.clinicUser.phone || '',
+    userId: request.clinicUser.id
+  }));
 
   app.get('/api/v1/staff/appointment-requests', async (request, reply) => {
     if (!(await authorizeStaff(request, config.staffApiToken, app.pg))) {
@@ -555,7 +629,7 @@ export async function buildApp({
          LIMIT 100`,
         [status || null]
       );
-      await auditStaffAccess(app, request, 'therapist.appointment_requests.read', 'appointment', null);
+      await auditStaffAccess(app.pg, request, 'therapist.appointment_requests.read', 'appointment', null);
       return { appointmentRequests: rows };
     } catch (error) {
       app.log.error({ err: error }, 'Could not load appointment requests');
@@ -859,9 +933,18 @@ async function getExternalBusyForDate(pool, calendar, tokenKey, date) {
 
 async function getService(pool, serviceId) {
   const { rows } = await pool.query(
-    `SELECT id, durations_minutes AS "durationsMinutes",
-            buffer_minutes AS "bufferMinutes"
-     FROM services WHERE id = $1 AND active = TRUE`,
+    `SELECT s.id, s.buffer_minutes AS "bufferMinutes",
+            COALESCE(array_agg(r.duration_minutes ORDER BY r.duration_minutes)
+              FILTER (WHERE r.duration_minutes IS NOT NULL), ARRAY[]::integer[]) AS "durationsMinutes",
+            COALESCE(jsonb_agg(jsonb_build_object(
+              'durationMinutes', r.duration_minutes,
+              'priceCents', r.price_cents,
+              'currency', r.currency
+            ) ORDER BY r.duration_minutes) FILTER (WHERE r.duration_minutes IS NOT NULL), '[]'::jsonb) AS rates
+     FROM services s
+     LEFT JOIN service_rates r ON r.service_id = s.id AND r.active
+     WHERE s.id = $1 AND s.active = TRUE
+     GROUP BY s.id`,
     [serviceId]
   );
   return rows[0] || null;
@@ -1043,10 +1126,7 @@ async function start() {
 
   try {
     await app.ready();
-    await applyMigrations(app.pg);
-    if (config.seedDevelopmentUsers) {
-      await seedDevelopmentUsers(app.pg);
-    }
+    await runStartupDatabaseTasks(app, config);
     await app.listen({ host: config.host, port: config.port });
   } catch (error) {
     app.log.error(error);
@@ -1055,45 +1135,15 @@ async function start() {
   }
 }
 
-async function seedDevelopmentUsers(database) {
-  await database.query(
-    `INSERT INTO clinic_users
-       (id, email, display_name, role, active, email_verified_at)
-     VALUES
-       ('d3a00000-0000-4000-8000-000000000001', 'patient@example.invalid',
-        'Alex Example', 'patient', true, now()),
-       ('d3a00000-0000-4000-8000-000000000002', 'therapist@example.invalid',
-        'Taylor Example', 'therapist', true, now())
-     ON CONFLICT (email) DO UPDATE SET
-       display_name = EXCLUDED.display_name,
-       role = EXCLUDED.role,
-       active = true,
-       email_verified_at = COALESCE(clinic_users.email_verified_at, now()),
-       updated_at = now()`
-  );
-  await database.query(
-    `INSERT INTO appointments
-       (id, therapist_id, client_name, client_email, client_phone, service_id,
-        duration_minutes, buffer_minutes, start_at, end_at, time_zone, status, expires_at,
-        patient_user_id)
-     SELECT
-       'd3a00000-0000-4000-8000-000000000003', 1, 'Alex Example',
-       'patient@example.invalid', '647-555-0100', 'swedish-massage',
-       60, 15, '2030-01-15 10:00:00', '2030-01-15 11:15:00',
-       'America/Toronto', 'confirmed', now() + interval '30 days', u.id
-     FROM clinic_users u
-     WHERE u.email = 'patient@example.invalid'
-       AND NOT EXISTS (
-         SELECT 1 FROM appointments
-         WHERE client_email = 'patient@example.invalid'
-           AND start_at = '2030-01-15 10:00:00'
-       )
-     ON CONFLICT (id) DO NOTHING`
-  );
-  console.info(
-    'Seeded fictional local accounts: patient@example.invalid and therapist@example.invalid. ' +
-    'Request their sign-in links to test each portal.'
-  );
+export async function runStartupDatabaseTasks(app, config) {
+  if (config.runMigrationsAtStartup) {
+    await applyMigrations(app.pg);
+  } else {
+    app.log.info('Production startup skips all SQL migrations; apply them separately before deploying schema changes.');
+  }
+  if (config.seedDevelopmentUsers) {
+    await seedDevelopmentData(app.pg, app.clinicSecurity);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

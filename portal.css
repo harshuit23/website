@@ -19,11 +19,24 @@
 .portal-form input, .portal-form textarea, .portal-form select { width: 100%; padding: .65rem; border: 1px solid #aaa; border-radius: 5px; font: inherit; }
 .portal-form textarea { min-height: 85px; resize: vertical; }
 .portal-form button, .portal-button, button.portal-button { width: fit-content; padding: .65rem 1rem; border: 0; border-radius: 5px; background: var(--primary-color); color: white; cursor: pointer; font: inherit; }
+.portal-button { display: inline-flex; align-items: center; text-decoration: none; }
 .portal-form button:disabled, .portal-button:disabled { opacity: .6; cursor: wait; }
 .secondary-button { padding: .55rem .8rem; border: 1px solid #777; border-radius: 5px; background: white; color: #333; font: inherit; cursor: pointer; }
 .portal-heading, .portal-actions { display: flex; gap: .75rem; justify-content: space-between; align-items: center; flex-wrap: wrap; }
 .appointment-card, .invoice-card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+.appointment-filter { display: flex; align-items: end; gap: 1rem; flex-wrap: wrap; margin: .75rem 0 1rem; }
+.appointment-filter label { display: grid; gap: .3rem; font-weight: 600; }
+.appointment-filter input { min-width: 180px; padding: .55rem; border: 1px solid #aaa; border-radius: 5px; font: inherit; }
+.invoice-details { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #ddd; }
+.invoice-details dl { display: grid; grid-template-columns: minmax(140px, .7fr) minmax(0, 2fr); gap: .45rem 1rem; }
+.invoice-details dt { font-weight: 700; }
+.invoice-details dd { margin: 0; overflow-wrap: anywhere; }
+.invoice-transaction { margin: .75rem 0; padding: .75rem; border: 1px solid #e3e3e3; border-radius: 6px; }
 .appointment-card h3 { margin-bottom: .4rem; }
+.patient-booking { margin: 1.5rem 0; padding-top: 1rem; border-top: 1px solid #ddd; }
+.patient-booking > p { margin: 0 0 .75rem; }
+.patient-booking-form { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 720px; }
+.patient-booking-note { grid-column: 1 / -1; margin: 0; color: #555; }
 .appointment-card details { margin-top: .75rem; }
 .inline-form { display: grid; gap: .6rem; margin: .8rem 0; }
 .pill { display: inline-block; padding: .15rem .5rem; border-radius: 999px; background: #edf4ee; color: #264b32; font-size: .85rem; }
@@ -74,6 +87,12 @@
 @media (max-width: 600px) {
   .portal-shell { margin: 1.5rem auto; }
   .portal-card { padding: 1rem; }
+  .invoice-details dl { grid-template-columns: 1fr; gap: .2rem; }
+  .appointment-filter { align-items: stretch; }
+  .appointment-filter label, .appointment-filter input { width: 100%; }
+  .patient-booking-form { grid-template-columns: 1fr; }
+  .patient-booking-note { grid-column: auto; }
+  .invoice-details dd { margin-bottom: .5rem; }
   .therapist-workspace { grid-template-columns: 1fr; gap: .75rem; }
   .therapist-sidebar { position: sticky; top: 0; z-index: 20; display: flex; gap: .25rem; overflow-x: auto; padding: .5rem; border-radius: 8px; }
   .workspace-tab { flex: 0 0 auto; width: auto; padding: .65rem .75rem; white-space: nowrap; text-align: center; }

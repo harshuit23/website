@@ -7,6 +7,138 @@
     const status = document.getElementById('portalStatus');
     const authPanel = document.getElementById('authPanel');
     const patientPanel = document.getElementById('patientPanel');
+    const bookingForm = document.getElementById('patientBookingForm');
+    const bookingDate = document.getElementById('patientBookingDate');
+    const bookingService = document.getElementById('patientBookingService');
+    const bookingDuration = document.getElementById('patientBookingDuration');
+    const bookingTime = document.getElementById('patientBookingTime');
+    const bookingAvailability = document.getElementById('patientBookingAvailability');
+    let bookingServices = [];
+    let bookingRequestNumber = 0;
+
+    function clinicDate() {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Toronto', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).formatToParts(new Date());
+        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        return `${values.year}-${values.month}-${values.day}`;
+    }
+
+    function resetBookingTime(message) {
+        bookingTime.replaceChildren(new Option(message, ''));
+        bookingTime.disabled = true;
+    }
+
+    async function updateBookingAvailability() {
+        const requestNumber = ++bookingRequestNumber;
+        resetBookingTime('Choose date, service, and duration first');
+        const date = bookingDate.value;
+        const serviceId = bookingService.value;
+        const durationMinutes = bookingDuration.value;
+        if (!date || !serviceId || !durationMinutes) {
+            bookingAvailability.textContent = '';
+            return;
+        }
+
+        bookingAvailability.textContent = 'Loading available times...';
+        const query = new URLSearchParams({ date, serviceId, durationMinutes });
+        try {
+            const { slots, bufferMinutes } = await api(`/api/v1/availability?${query}`);
+            if (requestNumber !== bookingRequestNumber) return;
+            if (!slots.length) {
+                resetBookingTime('No times available');
+                bookingAvailability.textContent = 'Choose another date or session length.';
+                return;
+            }
+            bookingTime.replaceChildren(new Option('Select an available time', ''));
+            for (const slot of slots) {
+                const [hours, minutes] = slot.time.split(':').map(Number);
+                const label = new Date(Date.UTC(2020, 0, 1, hours, minutes))
+                    .toLocaleTimeString('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' });
+                bookingTime.add(new Option(label, slot.time));
+            }
+            bookingTime.disabled = false;
+            bookingAvailability.textContent =
+                `Times shown in Eastern Time. Requests require therapist approval. ${bufferMinutes}-minute buffer applies.`;
+        } catch (error) {
+            if (requestNumber !== bookingRequestNumber) return;
+            resetBookingTime('Availability unavailable');
+            bookingAvailability.textContent = error.message;
+        }
+    }
+
+    async function loadBookingOptions() {
+        bookingDate.min = clinicDate();
+        try {
+            const { enabled } = await api('/api/v1/booking-status');
+            if (!enabled) {
+                bookingForm.querySelectorAll('input, select, button').forEach(control => { control.disabled = true; });
+                bookingAvailability.textContent = 'Online booking is currently unavailable. Please contact the clinic.';
+                return;
+            }
+            const { services } = await api('/api/v1/services');
+            bookingServices = services;
+            bookingService.replaceChildren(new Option('Select a service', ''));
+            for (const service of services) bookingService.add(new Option(service.name, service.id));
+            bookingService.disabled = false;
+            bookingDate.disabled = false;
+            bookingDuration.disabled = true;
+            bookingForm.querySelector('button[type="submit"]').disabled = false;
+        } catch (error) {
+            bookingForm.querySelectorAll('input, select, button').forEach(control => { control.disabled = true; });
+            bookingAvailability.textContent = error.message || 'Booking options are temporarily unavailable.';
+        }
+    }
+
+    bookingDate.addEventListener('change', updateBookingAvailability);
+    bookingService.addEventListener('change', () => {
+        const selected = bookingServices.find(service => service.id === bookingService.value);
+        bookingDuration.replaceChildren(new Option(selected ? 'Select a duration' : 'Select a service first', ''));
+        if (selected) {
+            for (const rate of selected.rates) {
+                const price = (rate.priceCents / 100).toFixed(2);
+                bookingDuration.add(new Option(
+                    `${rate.durationMinutes} minutes · $${price} ${rate.currency}`,
+                    String(rate.durationMinutes)
+                ));
+            }
+            bookingDuration.disabled = false;
+        } else {
+            bookingDuration.disabled = true;
+        }
+        updateBookingAvailability();
+    });
+    bookingDuration.addEventListener('change', updateBookingAvailability);
+
+    bookingForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = bookingForm.querySelector('button[type="submit"]');
+        button.disabled = true;
+        bookingAvailability.textContent = 'Submitting appointment request...';
+        try {
+            const result = await api('/api/v1/patient/appointment-requests', {
+                method: 'POST',
+                body: JSON.stringify({
+                    date: bookingDate.value,
+                    time: bookingTime.value,
+                    serviceId: bookingService.value,
+                    durationMinutes: Number(bookingDuration.value)
+                })
+            });
+            bookingAvailability.textContent =
+                `Request ${result.requestId.slice(0, 8)} submitted and pending therapist approval.`;
+            bookingDate.value = '';
+            bookingService.value = '';
+            bookingDuration.replaceChildren(new Option('Select a service first', ''));
+            bookingDuration.disabled = true;
+            resetBookingTime('Choose date, service, and duration first');
+            await loadPatient();
+        } catch (error) {
+            bookingAvailability.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    });
 
     function show(message, error = false) {
         status.textContent = message;
@@ -61,13 +193,20 @@
         card.append(title, summary);
 
         if (appointment.status === 'confirmed') {
-            if (!appointment.intakeComplete) card.append(makeForm(appointment.id, 'intake'));
+            card.append(makeForm(appointment.id, 'intake', appointment.intakeComplete));
             if (!appointment.consentComplete) card.append(makeForm(appointment.id, 'consent'));
         }
         return card;
     }
 
-    function makeForm(appointmentId, type) {
+    function makeForm(appointmentId, type, alreadySubmitted = false) {
+        if (type === 'intake') {
+            const link = document.createElement('a');
+            link.className = 'portal-button';
+            link.href = `hh.html?appointmentId=${encodeURIComponent(appointmentId)}`;
+            link.textContent = alreadySubmitted ? 'Review or update health intake' : 'Complete health intake';
+            return link;
+        }
         const details = document.createElement('details');
         const summary = document.createElement('summary');
         summary.textContent = type === 'intake' ? 'Complete health intake' : 'Sign treatment consent';
@@ -130,19 +269,8 @@
         return value.split(',').map(part => part.trim()).filter(Boolean);
     }
 
-    async function downloadReceipt(receipt) {
-        try {
-            const response = await fetch(`${API}/api/v1/receipts/${receipt.id}.pdf`, { credentials: 'include' });
-            if (!response.ok) throw new Error('Receipt download failed');
-            const url = URL.createObjectURL(await response.blob());
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = `${receipt.receiptNumber}.pdf`;
-            link.click();
-            URL.revokeObjectURL(url);
-        } catch (error) {
-            show(error.message, true);
-        }
+    function downloadReceipt(receipt) {
+        window.open(`invoice.html?receiptId=${encodeURIComponent(receipt.id)}`, '_blank', 'noopener');
     }
 
     async function loadPatient() {
@@ -152,6 +280,7 @@
             authPanel.hidden = true;
             patientPanel.hidden = false;
             document.getElementById('patientGreeting').textContent = `Signed in as ${user.displayName}.`;
+            await loadBookingOptions();
             const { appointments } = await api('/api/v1/patient/appointments');
             const list = document.getElementById('appointmentsList');
             list.replaceChildren();

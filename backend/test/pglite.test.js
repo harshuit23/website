@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { decryptSecret } from '../src/google-calendar.js';
 import { createClinicSecurity, hashToken, newToken } from '../src/clinic-security.js';
@@ -30,7 +33,23 @@ test('embedded PostgreSQL applies migrations and prevents concurrent overlapping
     });
     assert.equal(services.statusCode, 200);
     assert.equal(services.json().services.length, 4);
-    assert.ok(services.json().services.every(service => service.durationsMinutes.includes(20)));
+    const serviceCatalog = services.json().services;
+    const swedishRate = serviceCatalog.find(service => service.id === 'swedish-massage');
+    const lymphaticRate = serviceCatalog.find(service => service.id === 'lymphatic-drainage-massage');
+    const hotStone = serviceCatalog.find(service => service.id === 'hot-stone-therapy');
+    assert.equal(swedishRate.name, 'Swedish / Deep Tissue');
+    assert.equal(swedishRate.rates.find(rate => rate.durationMinutes === 45).priceCents, 9000);
+    assert.equal(lymphaticRate.rates.find(rate => rate.durationMinutes === 45).priceCents, 12000);
+    assert.deepEqual(hotStone.durationsMinutes, [60, 90]);
+    const rateCount = await database.query('SELECT COUNT(*)::integer AS count FROM service_rates');
+    assert.equal(rateCount.rows[0].count, 13);
+    const fortyFiveMinuteAvailability = await app.inject({
+      method: 'GET',
+      url: '/api/v1/availability?date=2030-01-15&serviceId=swedish-massage&durationMinutes=45',
+      headers: { origin: frontendOrigin }
+    });
+    assert.equal(fortyFiveMinuteAvailability.statusCode, 200, fortyFiveMinuteAvailability.body);
+    assert.ok(fortyFiveMinuteAvailability.json().slots.length > 0);
 
     const payload = {
       name: 'Alex Example',
@@ -221,6 +240,7 @@ test('calendar free/busy hides public slots and confirmation creates a generic e
 test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are role protected', async () => {
   const database = await createPGliteDatabase();
   await applyMigrations(database);
+  const clinicalFilesPath = await mkdtemp(join(tmpdir(), 'clinic-health-intake-'));
   const encryptionKey = Buffer.alloc(32, 4);
   const config = {
     frontendOrigin,
@@ -229,6 +249,7 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
     databaseMode: 'pglite',
     clinicalFeaturesEnabled: true,
     clinicalDataEncryptionKey: encryptionKey,
+    clinicalFilesPath,
     isProduction: false,
     smtpHost: 'mail.test',
     smtpFrom: 'noreply@example.invalid'
@@ -236,7 +257,7 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
   const security = createClinicSecurity(config);
   const sentEmails = [];
   security.sendMail = async message => sentEmails.push(message);
-  const app = await buildApp({ config, database, clinicSecurity: security, logger: true });
+  const app = await buildApp({ config, database, clinicSecurity: security, logger: false });
 
   try {
     const registration = await app.inject({
@@ -263,6 +284,42 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
     assert.equal(verified.json().user.role, 'patient');
     const patientCookie = verified.headers['set-cookie'].split(';')[0];
 
+    const unauthenticatedBooking = await app.inject({
+      method: 'POST',
+      url: '/api/v1/patient/appointment-requests',
+      headers: { origin: frontendOrigin, 'content-type': 'application/json' },
+      payload: {
+        date: '2030-01-15',
+        time: '15:00',
+        serviceId: 'swedish-massage',
+        durationMinutes: 30
+      }
+    });
+    assert.equal(unauthenticatedBooking.statusCode, 401);
+
+    const patientBooking = await app.inject({
+      method: 'POST',
+      url: '/api/v1/patient/appointment-requests',
+      headers: {
+        origin: frontendOrigin,
+        cookie: patientCookie,
+        'content-type': 'application/json'
+      },
+      payload: {
+        date: '2030-01-15',
+        time: '15:00',
+        serviceId: 'swedish-massage',
+        durationMinutes: 30
+      }
+    });
+    assert.equal(patientBooking.statusCode, 201, patientBooking.body);
+    const linkedBooking = await database.query(
+      'SELECT patient_user_id, client_email FROM appointments WHERE id = $1',
+      [patientBooking.json().requestId]
+    );
+    assert.equal(linkedBooking.rows[0].patient_user_id, verified.json().user.id);
+    assert.equal(linkedBooking.rows[0].client_email, verified.json().user.email);
+
     const therapistId = 'c0c8b706-7470-4b6c-94d4-bf1b1b019d84';
     const therapistToken = newToken();
     await database.query(
@@ -276,6 +333,43 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       [hashToken(therapistToken), therapistId]
     );
     const therapistCookie = `eringlen_session=${therapistToken}`;
+
+    await database.query(
+      `INSERT INTO appointments
+         (id, therapist_id, client_name, client_email, client_phone, service_id,
+          duration_minutes, buffer_minutes, start_at, end_at, time_zone, status, expires_at)
+       SELECT ('d1a00000-0000-4000-8000-' || lpad(to_hex(n), 12, '0'))::uuid,
+              1, 'Fictional Filler', 'filler@example.invalid', '647-555-0100',
+              'swedish-massage', 30, 15, now() - interval '1 day',
+              now() - interval '1 day' + interval '45 minutes', 'America/Toronto',
+              'rejected', now()
+       FROM generate_series(1, 200) AS n`
+    );
+    const therapistDashboard = await app.inject({
+      method: 'GET',
+      url: '/api/v1/therapist/dashboard',
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(therapistDashboard.statusCode, 200, therapistDashboard.body);
+    assert.ok(therapistDashboard.json().appointments.some(
+      appointment => appointment.id === patientBooking.json().requestId
+    ));
+    const dateFilteredDashboard = await app.inject({
+      method: 'GET',
+      url: '/api/v1/therapist/dashboard?fromDate=2030-01-15&toDate=2030-01-15',
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(dateFilteredDashboard.statusCode, 200, dateFilteredDashboard.body);
+    assert.ok(dateFilteredDashboard.json().appointments.length > 0);
+    assert.ok(dateFilteredDashboard.json().appointments.every(
+      appointment => appointment.startAt.startsWith('2030-01-15')
+    ));
+    const invalidDateRange = await app.inject({
+      method: 'GET',
+      url: '/api/v1/therapist/dashboard?fromDate=2030-01-16&toDate=2030-01-15',
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(invalidDateRange.statusCode, 400);
 
     const booking = await app.inject({
       method: 'POST',
@@ -292,7 +386,7 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       }
     });
     assert.equal(booking.statusCode, 201, booking.body);
-    const appointmentId = booking.json().requestId;
+    const appointmentId = patientBooking.json().requestId;
     const approved = await app.inject({
       method: 'PATCH',
       url: `/api/v1/staff/appointment-requests/${appointmentId}`,
@@ -304,6 +398,15 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       payload: { status: 'confirmed' }
     });
     assert.equal(approved.statusCode, 200, approved.body);
+    const approvedDashboard = await app.inject({
+      method: 'GET',
+      url: '/api/v1/therapist/dashboard',
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(approvedDashboard.statusCode, 200, approvedDashboard.body);
+    assert.ok(approvedDashboard.json().appointments.some(
+      appointment => appointment.id === appointmentId && appointment.status === 'confirmed'
+    ));
 
     const patientSearch = await app.inject({
       method: 'GET',
@@ -318,7 +421,7 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       headers: { origin: frontendOrigin, cookie: therapistCookie }
     });
     assert.equal(patientHistory.statusCode, 200, patientHistory.body);
-    assert.equal(patientHistory.json().appointments[0].id, appointmentId);
+    assert.ok(patientHistory.json().appointments.some(appointment => appointment.id === patientBooking.json().requestId));
     const patientDeniedSearch = await app.inject({
       method: 'GET',
       url: '/api/v1/therapist/patients?search=Alex',
@@ -455,6 +558,88 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       }
     });
     assert.equal(intake.statusCode, 201, intake.body);
+
+    const healthPdf = Buffer.from('%PDF-1.4\nFictional patient health intake\n%%EOF');
+    const multipartAnswers = {
+      fullName: 'Alex Example',
+      email: 'alex@example.invalid',
+      dob: '1980-02-03',
+      addrStreet: '123 Fictional Street',
+      addrUnit: '2',
+      addrCity: 'Erin',
+      addrProv: 'ON',
+      addrPostal: 'N0B 1T0',
+      ins1_company: 'Fictional Benefit Plan',
+      ins1_policy_num: 'POLICY-123',
+      docName: 'Dr Example',
+      meds: 'Fictional medication',
+      allergies: 'Fictional allergy',
+      markedAreas: 'Neck, Upper Back',
+      bodyMarks: { bodyFM: ['Neck'], bodyBM: ['Upper Back'] },
+      c_hbp: true,
+      signature: 'data:image/png;base64,ZmFrZS1zaWduYXR1cmU='
+    };
+    const multipart = new FormData();
+    multipart.append('answers', JSON.stringify(multipartAnswers));
+    multipart.append('pdf', new Blob([healthPdf], { type: 'application/pdf' }), 'fictional-intake.pdf');
+    const healthIntake = await app.inject({
+      method: 'POST',
+      url: `/api/v1/patient/appointments/${appointmentId}/health-intake`,
+      headers: {
+        origin: frontendOrigin,
+        cookie: patientCookie,
+        'idempotency-key': 'fictional-intake-key-001'
+      },
+      payload: multipart
+    });
+    assert.equal(healthIntake.statusCode, 201, healthIntake.body);
+    assert.equal(healthIntake.json().formVersion, 2);
+    const loadedHealthIntake = await app.inject({
+      method: 'GET',
+      url: `/api/v1/patient/appointments/${appointmentId}/intake`,
+      headers: { origin: frontendOrigin, cookie: patientCookie }
+    });
+    assert.equal(loadedHealthIntake.statusCode, 200, loadedHealthIntake.body);
+    assert.equal(loadedHealthIntake.json().intake.answers.meds, 'Fictional medication');
+    assert.equal(loadedHealthIntake.json().intake.answers.c_hbp, true);
+    assert.deepEqual(loadedHealthIntake.json().intake.answers.bodyMarks, {
+      bodyFM: ['Neck'], bodyBM: ['Upper Back']
+    });
+    assert.equal(loadedHealthIntake.json().intake.pdfAvailable, true);
+    const storedHealthIntake = await database.query(
+      `SELECT encrypted_payload, pdf_storage_key, pdf_sha256, payload_schema_version
+       FROM patient_intake_records WHERE id = $1`,
+      [healthIntake.json().intakeId]
+    );
+    assert.equal(storedHealthIntake.rows[0].payload_schema_version, 2);
+    assert.equal(storedHealthIntake.rows[0].pdf_sha256.length, 64);
+    assert.equal(Buffer.from(storedHealthIntake.rows[0].encrypted_payload)
+      .includes(Buffer.from('Fictional medication')), false);
+    const encryptedHealthPdf = await readFile(join(clinicalFilesPath, storedHealthIntake.rows[0].pdf_storage_key));
+    assert.equal(encryptedHealthPdf.includes(Buffer.from('%PDF-')), false);
+    assert.deepEqual(security.decryptBytes(encryptedHealthPdf), healthPdf);
+    const patientHealthPdf = await app.inject({
+      method: 'GET',
+      url: `/api/v1/patient/appointments/${appointmentId}/intake.pdf`,
+      headers: { origin: frontendOrigin, cookie: patientCookie }
+    });
+    assert.equal(patientHealthPdf.statusCode, 200, patientHealthPdf.body);
+    assert.equal(patientHealthPdf.headers['content-type'], 'application/pdf');
+    assert.deepEqual(patientHealthPdf.rawPayload, healthPdf);
+    const therapistHealthPdf = await app.inject({
+      method: 'GET',
+      url: `/api/v1/therapist/appointments/${appointmentId}/intake.pdf`,
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(therapistHealthPdf.statusCode, 200, therapistHealthPdf.body);
+    assert.deepEqual(therapistHealthPdf.rawPayload, healthPdf);
+    const therapistHealthIntake = await app.inject({
+      method: 'GET',
+      url: `/api/v1/therapist/appointments/${appointmentId}/intake`,
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(therapistHealthIntake.statusCode, 200, therapistHealthIntake.body);
+    assert.equal(therapistHealthIntake.json().intake.answers.ins1_company, 'Fictional Benefit Plan');
     const rawIntake = await database.query(
       'SELECT encrypted_payload FROM patient_intake_records WHERE id = $1',
       [intake.json().intakeId]
@@ -478,7 +663,7 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       headers: { origin: frontendOrigin, cookie: therapistCookie }
     });
     assert.equal(clientForms.statusCode, 200, clientForms.body);
-    assert.equal(clientForms.json().forms[0].intake.conditions[0], 'fictional condition');
+    assert.equal(clientForms.json().forms[0].intake.answers.meds, 'Fictional medication');
     assert.equal(clientForms.json().forms[0].consent.confirmed, true);
 
     const completed = await app.inject({
@@ -563,13 +748,45 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
     assert.equal(amendments.statusCode, 200, amendments.body);
     assert.equal(amendments.json().amendments[0].content.correction, 'Fictional correction');
 
+    const invoiceDraft = await app.inject({
+      method: 'GET',
+      url: `/api/v1/therapist/appointments/${appointmentId}/invoice-draft`,
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(invoiceDraft.statusCode, 200, invoiceDraft.body);
+    assert.equal(invoiceDraft.json().patientName, 'Alex Example');
+    assert.equal(invoiceDraft.json().serviceDate, '2030-01-15');
+    assert.equal(invoiceDraft.json().patientAddress, '123 Fictional Street, Unit 2');
+    assert.equal(invoiceDraft.json().patientCity, 'Erin, ON, N0B 1T0');
+    assert.equal(invoiceDraft.json().patientDOB, '1980-02-03');
+    assert.equal(invoiceDraft.json().insurancePlan, 'Fictional Benefit Plan');
+    assert.equal(invoiceDraft.json().policyNumber, 'POLICY-123');
+    assert.equal(invoiceDraft.json().referringMD, 'Dr Example');
+
     const invoice = await app.inject({
       method: 'POST',
       url: `/api/v1/therapist/appointments/${appointmentId}/invoice`,
       headers: { origin: frontendOrigin, cookie: therapistCookie, 'content-type': 'application/json' },
-      payload: { amountCents: 12000, therapistRegistration: '12345' }
+      payload: {
+        invoiceNumber: invoiceDraft.json().invoiceNumber,
+        therapistRegistration: '12345',
+        lineItems: [{ description: 'Swedish Massage · 30 min', durationMinutes: 30, amountCents: 12000 }],
+        metadata: {
+          invoiceDate: '2030-01-15',
+          patientAddress: 'Fictional 123 Example Street',
+          signatureDataUrl: 'data:image/png;base64,ZmFrZS1zaWduYXR1cmU='
+        },
+        payments: []
+      }
     });
     assert.equal(invoice.statusCode, 201, invoice.body);
+    assert.equal(invoice.json().invoiceNumber, invoiceDraft.json().invoiceNumber);
+    const storedInvoice = await database.query(
+      'SELECT encrypted_payload FROM clinic_invoices WHERE id = $1',
+      [invoice.json().invoiceId]
+    );
+    assert.equal(Buffer.from(storedInvoice.rows[0].encrypted_payload)
+      .includes(Buffer.from('Fictional 123 Example Street')), false);
 
     const overpayment = await app.inject({
       method: 'POST',
@@ -594,6 +811,41 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       payload: { amountCents: 12000, reason: 'Fictional full refund', refundedAt: '2030-01-16T20:00:00Z' }
     });
     assert.equal(refund.statusCode, 201, refund.body);
+    const invoiceDetails = await app.inject({
+      method: 'GET',
+      url: `/api/v1/therapist/invoices/${invoice.json().invoiceId}`,
+      headers: { origin: frontendOrigin, cookie: therapistCookie }
+    });
+    assert.equal(invoiceDetails.statusCode, 200, invoiceDetails.body);
+    assert.equal(invoiceDetails.json().invoice.service, 'Swedish / Deep Tissue');
+    assert.equal(invoiceDetails.json().invoice.invoiceNumber, invoiceDraft.json().invoiceNumber);
+    assert.equal(invoiceDetails.json().invoice.details.metadata.patientAddress, 'Fictional 123 Example Street');
+    assert.equal(invoiceDetails.json().invoice.details.lineItems[0].durationMinutes, 30);
+    assert.equal(invoiceDetails.json().payments.length, 1);
+    assert.equal(invoiceDetails.json().payments[0].method, 'insurance');
+    assert.ok(invoiceDetails.json().payments[0].receiptNumber);
+    assert.equal(invoiceDetails.json().refunds.length, 1);
+    assert.equal(invoiceDetails.json().refunds[0].reason, 'Fictional full refund');
+    const receiptDocument = await app.inject({
+      method: 'GET',
+      url: `/api/v1/receipts/${payment.json().receiptId}`,
+      headers: { origin: frontendOrigin, cookie: patientCookie }
+    });
+    assert.equal(receiptDocument.statusCode, 200, receiptDocument.body);
+    assert.equal(receiptDocument.json().templateVersion, 1);
+    assert.equal(receiptDocument.json().receipt.receiptNumber, payment.json().receiptNumber);
+    assert.equal(receiptDocument.json().receipt.balanceCents, 0);
+    assert.equal(receiptDocument.json().invoice.invoiceNumber, invoiceDraft.json().invoiceNumber);
+    assert.equal(receiptDocument.json().invoice.details.metadata.patientAddress, 'Fictional 123 Example Street');
+    assert.equal(receiptDocument.json().payment.method, 'insurance');
+    assert.equal(receiptDocument.json().payment.amountCents, 12000);
+    const storedReceipt = await database.query(
+      'SELECT encrypted_template_payload, template_version FROM clinic_receipts WHERE id = $1',
+      [payment.json().receiptId]
+    );
+    assert.equal(storedReceipt.rows[0].template_version, 1);
+    assert.equal(Buffer.from(storedReceipt.rows[0].encrypted_template_payload)
+      .includes(Buffer.from('Fictional 123 Example Street')), false);
     const invoiceAfterRefund = await app.inject({
       method: 'GET',
       url: '/api/v1/therapist/invoices',
@@ -607,9 +859,9 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
       url: `/api/v1/receipts/${payment.json().receiptId}.pdf`,
       headers: { origin: frontendOrigin, cookie: patientCookie }
     });
-    assert.equal(receipt.statusCode, 200);
-    assert.equal(receipt.headers['content-type'], 'application/pdf');
-    assert.ok(receipt.rawPayload.length > 1000);
+    assert.equal(receipt.statusCode, 302);
+    assert.equal(receipt.headers.location,
+      `${frontendOrigin}/invoice.html?receiptId=${payment.json().receiptId}`);
 
     const denied = await app.inject({
       method: 'GET',
@@ -621,5 +873,6 @@ test('patient accounts, encrypted forms, signed SOAP, payments, and receipts are
   } finally {
     await app.close();
     await database.end();
+    await rm(clinicalFilesPath, { recursive: true, force: true });
   }
 });

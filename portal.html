@@ -37,14 +37,43 @@
     <section id="patientPanel" class="portal-card" hidden>
       <div class="portal-heading">
         <h2>Your appointments and forms</h2>
-        <button id="logoutButton" type="button" class="secondary-button">Sign out</button>
+        <div class="portal-actions">
+          <a class="portal-button" href="#patientBooking">Book appointment</a>
+          <button id="logoutButton" type="button" class="secondary-button">Sign out</button>
+        </div>
       </div>
       <p id="patientGreeting"></p>
       <div id="appointmentsList"></div>
+      <section id="patientBooking" class="patient-booking">
+        <h2>Book an appointment</h2>
+        <p>Choose a service and an available time. Requests require therapist approval.</p>
+        <form id="patientBookingForm" class="portal-form patient-booking-form">
+          <label for="patientBookingDate">Preferred date
+            <input id="patientBookingDate" name="date" type="date" required>
+          </label>
+          <label for="patientBookingService">Service
+            <select id="patientBookingService" name="serviceId" required>
+              <option value="">Loading services...</option>
+            </select>
+          </label>
+          <label for="patientBookingDuration">Session duration
+            <select id="patientBookingDuration" name="durationMinutes" required disabled>
+              <option value="">Select a service first</option>
+            </select>
+          </label>
+          <label for="patientBookingTime">Available time
+            <select id="patientBookingTime" name="time" required disabled>
+              <option value="">Choose date, service, and duration first</option>
+            </select>
+          </label>
+          <p id="patientBookingAvailability" class="patient-booking-note" aria-live="polite"></p>
+          <button type="submit">Request appointment</button>
+        </form>
+      </section>
       <h2>Your receipts</h2>
       <div id="receiptsList"></div>
     </section>
   </main>
-  <script src="portal.js?v=20261230-2"></script>
+  <script src="portal.js?v=20261231-3"></script>
 </body>
 </html>

@@ -66,8 +66,16 @@
 
     async function loadDashboard() {
         try {
+            const query = new URLSearchParams();
+            const fromDate = document.getElementById('appointmentFromDate').value;
+            const toDate = document.getElementById('appointmentToDate').value;
+            if (fromDate && toDate && fromDate > toDate) {
+                throw new Error('From date must be on or before to date.');
+            }
+            if (fromDate) query.set('fromDate', fromDate);
+            if (toDate) query.set('toDate', toDate);
             const [{ appointments }] = await Promise.all([
-                api('/api/v1/therapist/dashboard')
+                api(`/api/v1/therapist/dashboard${query.size ? `?${query}` : ''}`)
             ]);
             const list = document.getElementById('therapistAppointments');
             list.replaceChildren();
@@ -120,20 +128,7 @@
         try {
             const search = new FormData(form).get('search').trim();
             const { patients } = await api(`/api/v1/therapist/patients?search=${encodeURIComponent(search)}`);
-            if (!patients.length) {
-                results.textContent = 'No matching client files found.';
-                return;
-            }
-            for (const patient of patients) {
-                const card = document.createElement('article');
-                card.className = 'appointment-card client-search-card';
-                const name = document.createElement('h3');
-                name.textContent = patient.displayName;
-                const contact = document.createElement('p');
-                contact.textContent = `${patient.email}${patient.phone ? ` · ${patient.phone}` : ''} · ${patient.appointmentCount} appointment(s)`;
-                card.append(name, contact, actionButton('Open client file', () => openClientFile(patient)));
-                results.append(card);
-            }
+            renderClientDirectory(patients, results, 'No matching client files found.');
         } catch (error) {
             show(error.message, true);
         } finally {
@@ -141,12 +136,45 @@
         }
     });
 
+    function renderClientDirectory(patients, target, emptyMessage) {
+        target.replaceChildren();
+        if (!patients.length) {
+            target.textContent = emptyMessage;
+            return;
+        }
+        const summary = document.createElement('p');
+        summary.className = 'client-directory-count';
+        summary.textContent = `${patients.length} client file(s)`;
+        target.append(summary);
+        for (const patient of patients) {
+            const card = document.createElement('article');
+            card.className = 'appointment-card client-search-card';
+            const name = document.createElement('h3');
+            name.textContent = patient.displayName;
+            const contact = document.createElement('p');
+            contact.textContent = `${patient.email}${patient.phone ? ` · ${patient.phone}` : ''} · ${patient.appointmentCount} appointment(s)`;
+            card.append(name, contact, actionButton('Open client file', () => openClientFile(patient)));
+            target.append(card);
+        }
+    }
+
+    async function loadClientDirectory() {
+        const target = document.getElementById('clientFileSearchResults');
+        const { patients } = await api('/api/v1/therapist/patients');
+        renderClientDirectory(patients, target, 'No client files found.');
+    }
+
     async function openClientFile(patient) {
+        activeClient = null;
+        document.querySelector('[data-workspace-tab="client-file"]').click();
+        document.getElementById('clientFilePanel').hidden = false;
+        document.getElementById('clientFileHeading').textContent = patient.displayName;
+        document.getElementById('clientFileSummary').textContent = 'Loading client file...';
+        document.getElementById('clientFilePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        show(`Loading client file for ${patient.displayName}...`);
         try {
             const { patient: record } = await api(`/api/v1/therapist/patients/${encodeURIComponent(patient.id)}/file`);
             activeClient = record;
-            document.querySelector('[data-workspace-tab="client-file"]').click();
-            document.getElementById('clientFilePanel').hidden = false;
             document.getElementById('clientFileHeading').textContent = record.displayName;
             document.getElementById('clientFileSummary').textContent = `Client since ${new Date(record.createdAt).toLocaleDateString()}`;
             const contactForm = document.getElementById('clientContactForm');
@@ -159,6 +187,7 @@
             await loadClientAppointments();
             show(`Client file opened for ${record.displayName}.`);
         } catch (error) {
+            document.getElementById('clientFileSummary').textContent = `Could not load client file: ${error.message}`;
             show(error.message, true);
         }
     }
@@ -360,6 +389,24 @@
         link.download = fileName;
         link.click();
         URL.revokeObjectURL(url);
+    }
+
+    async function downloadIntakePdf(appointmentId) {
+        const response = await fetch(`${API}/api/v1/therapist/appointments/${encodeURIComponent(appointmentId)}/intake.pdf`, {
+            credentials: 'include'
+        });
+        if (!response.ok) {
+            const data = response.headers.get('content-type')?.includes('application/json')
+                ? await response.json()
+                : null;
+            throw new Error(data?.error || 'Health intake PDF could not be downloaded.');
+        }
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `HealthHistory_${appointmentId.slice(0, 8)}.pdf`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     document.getElementById('clientCommunicationForm').addEventListener('submit', async event => {
@@ -771,6 +818,9 @@
                     const { intake } = await api(`/api/v1/therapist/appointments/${appointment.id}/intake`);
                     showRecord('Patient intake', intake);
                 }));
+                            if (appointment.intakePdfAvailable) {
+                                    recordActions.append(actionButton('Download intake PDF', () => downloadIntakePdf(appointment.id)));
+                            }
             }
             if (appointment.consentComplete) {
                 recordActions.append(actionButton('View consent', async () => {
@@ -789,21 +839,15 @@
                 recordActions.append(noteEditor(appointment.id, 'Add or edit SOAP note'));
             }
             if (appointment.status === 'completed') {
-                recordActions.append(actionButton('Create invoice', async () => {
-                    const amount = prompt('Treatment price in CAD (for fictional development data):');
-                    if (amount === null) return;
-                    const cents = Math.round(Number(amount) * 100);
-                    if (!Number.isInteger(cents) || cents < 1) throw new Error('Enter a valid amount.');
-                    await api(`/api/v1/therapist/appointments/${appointment.id}/invoice`, {
-                        method: 'POST',
-                        body: JSON.stringify({
-                            amountCents: cents,
-                            therapistRegistration: currentUser.registrationNumber || 'DEVELOPMENT ONLY'
-                        })
-                    });
-                    show('Invoice created.');
-                    await loadInvoices();
-                }));
+                if (appointment.invoiceStatus) {
+                    const invoiceStatus = document.createElement('span');
+                    invoiceStatus.textContent = `Invoice: ${appointment.invoiceStatus}`;
+                    recordActions.append(invoiceStatus);
+                } else {
+                    recordActions.append(actionButton('Create invoice', () => {
+                        location.href = `invoice.html?appointmentId=${encodeURIComponent(appointment.id)}`;
+                    }));
+                }
             }
             card.append(recordActions);
         }
@@ -941,6 +985,19 @@
         printButton.className = 'secondary-button';
         printButton.textContent = 'Print';
         toolbar.append(historyButton, printButton);
+        const intakeReference = document.createElement('details');
+        intakeReference.className = 'soap-intake-reference';
+        const intakeReferenceTitle = document.createElement('summary');
+        intakeReferenceTitle.textContent = 'Health intake reference';
+        const intakeReferenceText = document.createElement('pre');
+        intakeReferenceText.className = 'data-view';
+        const useIntakeButton = document.createElement('button');
+        useIntakeButton.type = 'button';
+        useIntakeButton.className = 'secondary-button';
+        useIntakeButton.textContent = 'Add intake summary to Subjective';
+        intakeReference.append(intakeReferenceTitle, intakeReferenceText, useIntakeButton);
+        let intakeSummaryText = '';
+        let intakeReferenceLoaded = false;
         const form = document.createElement('form');
         form.className = 'soap-form';
         form.innerHTML = `
@@ -1006,7 +1063,55 @@
             <button type="submit">Save amendment</button>`;
         const amendmentsView = document.createElement('pre');
         amendmentsView.className = 'data-view';
-        details.append(toolbar, noteStatus, form, savedNoteView, amendmentForm, amendmentsView);
+        details.append(toolbar, intakeReference, noteStatus, form, savedNoteView, amendmentForm, amendmentsView);
+
+        async function loadIntakeReference() {
+            if (intakeReferenceLoaded) return;
+            intakeReferenceLoaded = true;
+            try {
+                const { intake } = await api(`/api/v1/therapist/appointments/${appointmentId}/intake`);
+                const answers = intake.answers || intake;
+                const { signature, ...reviewAnswers } = answers;
+                intakeReferenceText.textContent = JSON.stringify(reviewAnswers, null, 2)
+                    + (signature ? '\n\nPatient signature is stored with the signed intake.' : '');
+                const summaryParts = [
+                    ['Medications', answers.meds],
+                    ['Previous illnesses / operations', answers.illnesses],
+                    ['Allergies', answers.allergies],
+                    ['Other medical conditions', answers.otherConditions],
+                    ['Areas of focus / pain', answers.markedAreas]
+                ].filter(([, value]) => typeof value === 'string' && value.trim())
+                    .map(([label, value]) => `${label}: ${value.trim()}`);
+                const reportedConditions = Object.entries(answers)
+                    .filter(([key, value]) => key.startsWith('c_') && value === true)
+                    .map(([key]) => key.slice(2).replaceAll('_', ' '));
+                if (reportedConditions.length) summaryParts.push(`Reported conditions: ${reportedConditions.join(', ')}`);
+                intakeSummaryText = summaryParts.join('\n');
+                if (!intakeSummaryText) intakeSummaryText = 'No health-history details were provided.';
+                const subjective = form.elements.namedItem('subjective');
+                if (!currentNoteStatus && !subjective.value.trim()
+                    && intakeSummaryText !== 'No health-history details were provided.') {
+                    subjective.value = intakeSummaryText;
+                    noteStatus.textContent = 'Health intake summary prefilled in Subjective. Review and edit before saving.';
+                }
+            } catch (error) {
+                if (error.message.includes('not found')) {
+                    intakeReferenceText.textContent = 'No health intake is on file.';
+                    return;
+                }
+                intakeReferenceText.textContent = error.message;
+                intakeReferenceText.classList.add('error');
+            }
+        }
+
+        useIntakeButton.addEventListener('click', async () => {
+            await loadIntakeReference();
+            if (!intakeSummaryText) return;
+            const subjective = form.elements.namedItem('subjective');
+            subjective.value = [subjective.value.trim(), intakeSummaryText].filter(Boolean).join('\n\n');
+            setActiveTab('subjective');
+            form.hidden = false;
+        });
 
         function setActiveTab(tabId) {
             form.querySelectorAll('[data-soap-tab]').forEach(button => {
@@ -1204,6 +1309,7 @@
             if (details.open && !noteLoaded) {
                 noteLoaded = true;
                 void loadSavedNote();
+                void loadIntakeReference();
             }
         });
         return details;
@@ -1223,38 +1329,149 @@
             card.className = 'invoice-card';
             const detail = document.createElement('p');
             const balance = Number(invoice.amountCents) - Number(invoice.paidCents);
-            detail.textContent = `${invoice.patient} · ${invoice.service} · ${invoice.serviceDate} · Paid $${(Number(invoice.paidCents) / 100).toFixed(2)} / $${(Number(invoice.amountCents) / 100).toFixed(2)} CAD`;
+            detail.textContent = `${invoice.patient} · ${invoice.service} · ${formatInvoiceDate(invoice.serviceDate, true)} · Paid $${(Number(invoice.paidCents) / 100).toFixed(2)} / $${(Number(invoice.amountCents) / 100).toFixed(2)} CAD`;
             card.append(detail);
+            card.append(actionButton('Open invoice template', () => {
+                location.href = `invoice.html?invoiceId=${encodeURIComponent(invoice.id)}`;
+            }, true));
+            const detailsPanel = document.createElement('section');
+            detailsPanel.className = 'invoice-details';
+            detailsPanel.hidden = true;
+            const detailsButton = actionButton('View invoice details', async () => {
+                if (detailsPanel.hidden) {
+                    detailsButton.disabled = true;
+                    try {
+                        const data = await api(`/api/v1/therapist/invoices/${invoice.id}`);
+                        renderInvoiceDetails(detailsPanel, data);
+                        detailsPanel.hidden = false;
+                        detailsButton.textContent = 'Hide invoice details';
+                        detailsButton.setAttribute('aria-expanded', 'true');
+                    } finally {
+                        detailsButton.disabled = false;
+                    }
+                } else {
+                    detailsPanel.hidden = true;
+                    detailsButton.textContent = 'View invoice details';
+                    detailsButton.setAttribute('aria-expanded', 'false');
+                }
+            }, true);
+            detailsButton.setAttribute('aria-expanded', 'false');
+            card.append(detailsButton, detailsPanel);
             if (balance > 0) card.append(actionButton('Record payment', async () => {
                 const amount = prompt(`Outstanding $${(balance / 100).toFixed(2)}. Payment amount in CAD:`);
                 if (amount === null) return;
                 const cents = Math.round(Number(amount) * 100);
                 if (!Number.isInteger(cents) || cents < 1) throw new Error('Enter a valid amount.');
-                const { receiptId, receiptNumber, notificationStatus } = await api(`/api/v1/therapist/invoices/${invoice.id}/payments`, {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        method: 'etransfer',
-                        amountCents: cents,
-                        receivedAt: new Date().toISOString()
-                    })
-                });
-                show(`Payment recorded. Receipt ${receiptNumber} is available. Patient notification: ${notificationStatus}.`);
-                await downloadReceipt(receiptId, receiptNumber);
-                await loadInvoices();
+                const receiptWindow = window.open('about:blank', '_blank');
+                try {
+                    const { receiptId, receiptNumber, notificationStatus } = await api(`/api/v1/therapist/invoices/${invoice.id}/payments`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            method: 'etransfer',
+                            amountCents: cents,
+                            receivedAt: new Date().toISOString()
+                        })
+                    });
+                    if (receiptWindow) {
+                        receiptWindow.location.href = `invoice.html?receiptId=${encodeURIComponent(receiptId)}`;
+                    }
+                    show(`Payment recorded. Receipt ${receiptNumber} is available. Patient notification: ${notificationStatus}.`);
+                    await loadInvoices();
+                } catch (error) {
+                    if (receiptWindow) receiptWindow.close();
+                    throw error;
+                }
             }));
             list.append(card);
         }
     }
 
-    async function downloadReceipt(id, receiptNumber) {
-        const response = await fetch(`${API}/api/v1/receipts/${id}.pdf`, { credentials: 'include' });
-        if (!response.ok) throw new Error('Receipt download failed.');
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `${receiptNumber}.pdf`;
-        link.click();
-        URL.revokeObjectURL(url);
+    function renderInvoiceDetails(target, data) {
+        target.replaceChildren();
+        const { invoice, payments, refunds } = data;
+        const details = document.createElement('dl');
+        const balance = Number(invoice.amountCents)
+            - payments.reduce((total, payment) => total + Number(payment.amountCents), 0)
+            + refunds.reduce((total, refund) => total + Number(refund.amountCents), 0);
+        const fields = [
+            ['Invoice ID', invoice.id],
+            ['Status', invoice.status],
+            ['Client', `${invoice.patient} · ${invoice.patientEmail}${invoice.patientPhone ? ` · ${invoice.patientPhone}` : ''}`],
+            ['Therapist', invoice.therapist],
+            ['Service', invoice.service],
+            ['Service date', formatInvoiceDate(invoice.serviceDate, true)],
+            ['Appointment', `${formatInvoiceDate(invoice.appointmentStartAt)} · ${invoice.durationMinutes} minutes`],
+            ['Therapist registration', invoice.therapistRegistration],
+            ['Invoice total', formatMoney(invoice.amountCents, invoice.currency)],
+            ['Amount paid', formatMoney(payments.reduce((total, payment) => total + Number(payment.amountCents), 0), invoice.currency)],
+            ['Amount refunded', formatMoney(refunds.reduce((total, refund) => total + Number(refund.amountCents), 0), invoice.currency)],
+            ['Balance due', formatMoney(balance, invoice.currency)],
+            ['Created', formatInvoiceDate(invoice.createdAt)]
+        ];
+        for (const [label, value] of fields) {
+            const term = document.createElement('dt');
+            term.textContent = label;
+            const description = document.createElement('dd');
+            description.textContent = value || 'Not provided';
+            details.append(term, description);
+        }
+        target.append(details);
+
+        const paymentsHeading = document.createElement('h3');
+        paymentsHeading.textContent = 'Payments';
+        target.append(paymentsHeading);
+        if (!payments.length) {
+            const empty = document.createElement('p');
+            empty.textContent = 'No payments recorded.';
+            target.append(empty);
+        }
+        for (const payment of payments) {
+            const row = document.createElement('article');
+            row.className = 'invoice-transaction';
+            const paymentDetail = document.createElement('p');
+            paymentDetail.textContent = `${formatMoney(payment.amountCents, invoice.currency)} · ${payment.method} · ${formatInvoiceDate(payment.receivedAt)}${payment.reference ? ` · Reference: ${payment.reference}` : ''}`;
+            row.append(paymentDetail);
+            if (payment.receiptNumber) {
+                const receiptDetail = document.createElement('p');
+                receiptDetail.textContent = `Receipt ${payment.receiptNumber} · issued ${formatInvoiceDate(payment.receiptIssuedAt)}`;
+                row.append(receiptDetail, actionButton('Download receipt PDF', () => downloadReceipt(payment.receiptId), true));
+            }
+            target.append(row);
+        }
+
+        const refundsHeading = document.createElement('h3');
+        refundsHeading.textContent = 'Refunds';
+        target.append(refundsHeading);
+        if (!refunds.length) {
+            const empty = document.createElement('p');
+            empty.textContent = 'No refunds recorded.';
+            target.append(empty);
+        }
+        for (const refund of refunds) {
+            const row = document.createElement('article');
+            row.className = 'invoice-transaction';
+            row.textContent = `${formatMoney(refund.amountCents, invoice.currency)} · ${formatInvoiceDate(refund.refundedAt)} · ${refund.reason}`;
+            target.append(row);
+        }
+    }
+
+    function formatMoney(amountCents, currency = 'CAD') {
+        return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency.trim() })
+            .format(Number(amountCents) / 100);
+    }
+
+    function formatInvoiceDate(value, dateOnly = false) {
+        if (!value) return 'Not provided';
+        if (dateOnly) {
+            const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
+            if (year && month && day) return new Date(year, month - 1, day).toLocaleDateString();
+        }
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+    }
+
+    function downloadReceipt(id) {
+        window.open(`invoice.html?receiptId=${encodeURIComponent(id)}`, '_blank', 'noopener');
     }
 
     async function loadCalendar() {
@@ -1303,6 +1520,14 @@
     });
 
     document.getElementById('refreshDashboard').addEventListener('click', loadDashboard);
+    document.getElementById('appointmentFilterForm').addEventListener('submit', event => {
+        event.preventDefault();
+        loadDashboard();
+    });
+    document.getElementById('clearAppointmentFilter').addEventListener('click', () => {
+        document.getElementById('appointmentFilterForm').reset();
+        loadDashboard();
+    });
     document.getElementById('refreshInvoices').addEventListener('click', () => loadInvoices().catch(error => show(error.message, true)));
     document.getElementById('therapistLogout').addEventListener('click', async () => {
         try { await api('/api/v1/auth/logout', { method: 'POST' }); location.reload(); }
@@ -1322,7 +1547,11 @@
         application.hidden = false;
         show('Signed in.');
         document.getElementById('therapistGreeting').textContent = `Welcome, ${user.displayName}`;
-        await Promise.all([loadDashboard(), loadCalendar().catch(error => show(error.message, true))]);
+        await Promise.all([
+            loadDashboard(),
+            loadCalendar().catch(error => show(error.message, true)),
+            loadClientDirectory().catch(error => show(error.message, true))
+        ]);
     };
     initialize().catch(error => {
         if (token) {

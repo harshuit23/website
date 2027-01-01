@@ -23,6 +23,7 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      TEST_MODE: ${TEST_MODE:-false}
       HOST: 0.0.0.0
       PORT: 3000
       DATABASE_MODE: postgres
@@ -37,6 +38,8 @@ services:
       GOOGLE_TOKEN_ENCRYPTION_KEY: ${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
       ENABLE_CLINICAL_FEATURES: ${ENABLE_CLINICAL_FEATURES:-false}
       CLINICAL_DATA_ENCRYPTION_KEY: ${CLINICAL_DATA_ENCRYPTION_KEY:-}
+      CLINICAL_FILES_PATH: /var/lib/eringlenwellness/clinical-files
+      PATIENT_DOCUMENT_STORAGE: /mnt/clinic
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}
@@ -48,6 +51,9 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:${API_HOST_PORT:-3000}:3000"
+    volumes:
+      - ${CLINICAL_FILES_HOST_PATH:-./clinical-files}:/var/lib/eringlenwellness/clinical-files
+      - ${PATIENT_DOCUMENT_HOST_PATH:-/mnt/clinic}:/mnt/clinic
     networks:
       - database
       - edge

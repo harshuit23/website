@@ -8,7 +8,8 @@ const child = spawn(process.execPath, [serverPath], {
     DATABASE_MODE: 'pglite',
     NODE_ENV: 'development',
     HOST: '127.0.0.1',
-    FRONTEND_ORIGIN: process.env.FRONTEND_ORIGIN || 'http://localhost:8000'
+    TEST_MODE: 'true',
+    FRONTEND_ORIGIN: process.env.FRONTEND_ORIGIN || 'http://localhost:8080'
   },
   stdio: 'inherit'
 });
